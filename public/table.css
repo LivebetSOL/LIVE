@@ -340,6 +340,15 @@ i.ava.emoji { background: rgba(255,255,255,.08) !important; font-size: 15px; box
 /* VIP seat */
 .seat.vip.empty .ring { border-color: #ffd166 !important; box-shadow: 0 0 18px rgba(255,209,102,.55), inset 0 0 14px rgba(255,209,102,.3) !important; }
 .seat.vip.empty .sit-label::after { content: 'VIP'; display: block; font-size: .7em; color: #ffd166; letter-spacing: .12em; }
+.seat.vip-on .ring { border-color: #ffd166 !important; box-shadow: 0 0 20px rgba(255,209,102,.9), 0 0 46px rgba(255,180,60,.45), inset 0 0 16px rgba(255,209,102,.5) !important; }
+.seat.vip-on .tag { box-shadow: 0 0 0 1.5px #ffd166, 0 0 16px rgba(255,209,102,.55); }
+.vip-crown { display: none; position: absolute; left: 50%; top: calc(100% + var(--rw) * .05); transform: translateX(-50%); font: 800 calc(var(--sw) * .006 + 4px) var(--display); color: #ffd166; letter-spacing: .1em; text-shadow: 0 0 8px rgba(255,209,102,.8); white-space: nowrap; pointer-events: none; }
+.seat.vip:not(.empty) .vip-crown { display: block; }
+.seat.vip:not(.vip-on) .vip-crown { opacity: .55; }
+.claim { display: none; position: absolute; left: 50%; bottom: calc(100% - var(--rw) * .46 * .2 + 26px); transform: translateX(-50%); z-index: 4; pointer-events: auto; white-space: nowrap;
+  border: 1px solid #ffd166; background: rgba(40, 28, 4, .88); color: #ffe7a6; border-radius: 999px; font: 700 calc(var(--sw) * .0065 + 3px) var(--display); padding: 4px 10px; cursor: pointer; box-shadow: 0 0 12px rgba(255,209,102,.45); }
+.claim:hover { background: rgba(80, 56, 8, .95); }
+.seat.can-claim .claim { display: block; }
 
 /* Profile */
 .prof-head { display: flex; gap: 14px; align-items: center; margin-top: 4px; }

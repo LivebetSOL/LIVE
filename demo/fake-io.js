@@ -32,9 +32,9 @@ const cfg = {
   streamWhepUrl: '', streamHlsUrl: '', chatMaxLength: 200, chatCooldownMs: 1500, chatBannedWords: [], dealerPin: '1234',
   tiers: [
     { name: 'Holder', pct: 0.1, cashbackPct: 0, vipSeat: false }, { name: 'Silver', pct: 0.25, cashbackPct: 0, vipSeat: false },
-    { name: 'Gold', pct: 0.5, cashbackPct: 0, vipSeat: true }, { name: 'Diamond', pct: 1, cashbackPct: 0, vipSeat: true },
+    { name: 'Gold', pct: 0.5, cashbackPct: 0, vipSeat: false }, { name: 'Diamond', pct: 1, cashbackPct: 0, vipSeat: true },
   ],
-  vipSeats: [3], vipMinTier: 'Gold', maxSkippedRounds: 1, seatCooldownSeconds: 15,
+  vipSeats: [3], vipPct: 1, maxSkippedRounds: 1, seatCooldownSeconds: 15,
   avatars: ['🂡', '🃏', '♠️', '♥️', '♦️', '♣️', '🎲', '🔥', '💎', '🚀', '🐺', '🦊', '🐸', '👑', '🌙', '⚡'],
 };
 
@@ -119,6 +119,7 @@ const table = new Table({
   },
 });
 const chat = new Chat({ db, config: cfg });
+table.onVip = (text) => broadcast('chat', chat.post({ id: 0, name: 'VIP seat' }, text, { role: 'system' }));
 
 function publicConfig() {
   const { dealerPin, ...rest } = cfg;
@@ -140,6 +141,7 @@ const holderOf = (u) =>
   u.username && !u.funding_wallet
     ? { ok: false, amount: null, share: null, tier: null, reason: 'Make your first deposit from the wallet that holds the token to unlock holder perks.' }
     : { ok: true, amount: u.share ? Math.round(u.share * 1e7) : null, share: u.share ?? null, tier: u.tier, reason: null };
+const isVip = (u) => { const h = holderOf(u); return h.ok && (h.share ?? 0) >= cfg.vipPct; };
 function walletOf(u) {
   u.deposit_address ||= fakeAddress();
   return {
@@ -202,7 +204,9 @@ window.fetch = (url, opts = {}) => {
       const credited = sol ? Math.floor(0.25 * SOL_USD * 1e6 * 0.997) : 50e6;
       ledger.credit(me.id, 'USDC', credited);
       me.deposits = [{ signature: null, asset: sol ? 'SOL' : 'USDC', amount_in: sol ? 25e7 : 50e6, credited, status: 'credited', created_at: Date.now() }, ...(me.deposits || [])];
-      if (!me.funding_wallet) Object.assign(me, { funding_wallet: fakeAddress(), tier: 'Gold', share: 0.62 });
+      if (!me.funding_wallet) Object.assign(me, { funding_wallet: fakeAddress(), tier: 'Diamond', share: 1.24 });
+      const seat = table.seats[table.seatOf(me.id)];
+      if (seat) Object.assign(seat, { tier: me.tier, holder: true, vip: isVip(me) }) && table._changed();
       toUser(me.id, 'event', { type: 'holder', ...holderOf(me) });
       toUser(me.id, 'event', { type: 'balance', balance: ledger.balance(me.id, 'USDC'), bonus: ledger.balance(me.id, 'USDC_BONUS') });
       return reply(200, { ok: true, credited });
@@ -264,11 +268,18 @@ function handle(sock, ev, p, ack) {
       }
       case 'sit': {
         mayPlay();
-        if (cfg.vipSeats.includes(Number(p.seat)) && !['Gold', 'Diamond'].includes(sock.user.tier)) throw new Error('That is the VIP seat, for Gold holders and up.');
-        table.sit(sock.user, Number(p.seat));
+        table.sit({ ...sock.user, vip: isVip(sock.user) }, Number(p.seat)); // anyone may sit in the VIP seat while it's free
         scheduleDrop(sock.user);
         return ack({ ok: true });
       }
+      case 'claimVip': {
+        mayPlay();
+        if (!isVip(sock.user)) throw new Error(`Claiming the VIP seat needs at least ${cfg.vipPct}% of the token supply. You can still sit there when it's free.`);
+        const status = table.claimVip({ ...sock.user, vip: true }, Number(p.seat));
+        scheduleDrop(sock.user);
+        return ack({ ok: true, status });
+      }
+      case 'cancelVip': table.cancelVipClaim(sock.user.id); return ack({ ok: true });
       case 'leave': table.leave(sock.user.id); return ack({ ok: true });
       case 'bet': table.setBet(sock.user.id, Number(p.amount)); return ack({ ok: true, ...me() });
       case 'action': table.action(sock.user.id, String(p.act)); return ack({ ok: true });
@@ -326,19 +337,21 @@ function scheduleDrop(u) {
 // ---- demo bots ----
 const LINES = ['gl all', 'dealer bust pls 🙏', 'lets gooo', 'nice one', 'ouch', 'this table is smooth', 'gm', 'one more round', 'hit me baby'];
 class Bot {
-  constructor(name, seat, style, tier, avatar) {
-    this.user = newUser(name, false, { tier, avatar });
-    this.seat = seat;
+  constructor(name, seat, style, tier, avatar, share) {
+    this.user = newUser(name, false, { tier, avatar, share });
     this.style = style;
     this.busy = false;
-    table.sit(this.user, seat);
+    table.sit({ ...this.user, vip: isVip(this.user) }, seat);
+  }
+  get seat() {
+    return table.seatOf(this.user.id); // a VIP claim can move the bot
   }
   say(text) {
     try { broadcast('chat', chat.post(this.user, text)); } catch {}
   }
   think() {
     const s = table.seats[this.seat];
-    if (!s || s.userId !== this.user.id || this.busy) return;
+    if (!s || this.busy) return;
     if (table.phase === 'BETTING' && s.bet === 0 && !this.betRound) {
       this.betRound = table.roundId;
       if (Math.random() < 0.15 && !s.skipped) return; // sit this one out (never twice in a row)
@@ -378,8 +391,8 @@ class Bot {
     if (Math.random() < 0.3) setTimeout(() => this.say(ev.net > 0 ? ['ez', 'lets gooo', 'nice one', 'ty dealer'][Math.floor(Math.random() * 4)] : LINES[Math.floor(Math.random() * LINES.length)]), 800 + Math.random() * 2500);
   }
 }
-const bots = [new Bot('solwhale', 1, [2, 5, 5], 'Diamond', '🐺'), new Bot('mika', 4, [1, 2, 5], 'Silver', '🦊'), new Bot('degen_42', 6, [0.5, 1, 1, 2], 'Holder', null)];
-bots[0].user.share = 2.75; bots[1].user.share = 0.88; bots[2].user.share = 0.004;
+// mika (not a VIP) sits in the VIP seat, so the preview's sample deposit (1.24% of supply, a VIP) can claim it.
+const bots = [new Bot('solwhale', 1, [2, 5, 5], 'Diamond', '🐺', 2.75), new Bot('mika', 3, [1, 2, 5], 'Silver', '🦊', 0.88), new Bot('degen_42', 6, [0.5, 1, 1, 2], 'Holder', null, 0.004)];
 for (const b of bots) {
   const st = statOf(b.user.id);
   Object.assign(st, { rounds: 40 + b.user.id * 17, hands: 44 + b.user.id * 18, wins: 20 + b.user.id * 8, losses: 22 + b.user.id * 9, blackjacks: 2 + b.user.id, biggest: 2500 * b.user.id });

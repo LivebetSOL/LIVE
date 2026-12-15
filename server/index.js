@@ -82,6 +82,11 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
       }
     },
   });
+  table.onVip = (text) => {
+    const msg = chat.post({ id: 0, name: 'VIP seat' }, text, { role: 'system' });
+    io.emit('chat', msg);
+    dealerNs.emit('chat', msg);
+  };
   function pushBalance(userId) {
     const balance = ledger.balance(userId, cfg.currency);
     const bonus = ledger.balance(userId, bonusOf(cfg.currency));
@@ -101,6 +106,11 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
       if (!h || h.amount === null) continue; // a failed RPC call changes nothing
       if (table.roundId !== roundId || table.seats[table.seatOf(u.id)] !== seat) continue;
       const tier = h.ok ? h.tier : null;
+      const vip = players.isVip(h);
+      if (seat.vip !== vip) {
+        seat.vip = vip; // a VIP who sells below the threshold can be bumped from the VIP seat
+        table._changed();
+      }
       if (seat.tier !== tier) {
         const lost = seat.tier && !tier;
         seat.tier = tier;
@@ -117,11 +127,10 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
   const drops = new Drops({
     db, ledger, config: cfg, table, players,
     priceUsd: () => null, // drops are in dollars
-    // Creator-fee income of the last 24 h in USDC: fees swapped in the bankroll wallet (on devnet, where
+    // Creator-fee income since a time, in USDC: fees swapped in the bankroll wallet (on devnet, where
     // nothing is swapped, confirmed sweeps valued at the last SOL price).
-    feeIncome24h: () => {
+    feeIncome: (since) => {
       if (!real) return 0;
-      const since = Date.now() - 86_400_000;
       const swapped = db.prepare("SELECT COALESCE(SUM(usdc), 0) s FROM conversions WHERE wallet = 'bankroll' AND status = 'done' AND created_at >= ?").get(since).s;
       if (payments.swapper.mode === 'jupiter') return swapped;
       const lamports = db.prepare("SELECT COALESCE(SUM(lamports), 0) s FROM sweeps WHERE status = 'confirmed' AND created_at >= ?").get(since).s;
@@ -175,7 +184,7 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
       minHoldPct: players.rules().minPct,
       tiers: players.perks(),
       vipSeats: cfg.vipSeats,
-      vipMinTier: cfg.vipSeats.length ? cfg.vipMinTier : null,
+      vipPct: cfg.vipSeats.length ? players.rules().vipPct : null,
       avatars: AVATARS,
       streamWhepUrl: cfg.streamWhepUrl,
       streamHlsUrl: cfg.streamHlsUrl,
@@ -450,11 +459,20 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
         const h = await mayPlay();
         const i = Number(seat);
         const tier = h.ok ? h.tier : null;
-        if (cfg.tokenMint && cfg.vipSeats.includes(i) && !players.canUseVipSeat(tier)) throw new Error(`That is the VIP seat, for ${cfg.vipMinTier} holders and up.`);
-        table.sit({ ...user, tier }, i);
+        table.sit({ ...user, tier, vip: players.isVip(h) }, i); // anyone may sit in the VIP seat while it's free
         return {};
       })
     );
+    // VIP holders (vipPct % of supply or more) can claim the VIP seat between rounds.
+    socket.on('claimVip', ({ seat } = {}, ack) =>
+      reply(ack, async () => {
+        const h = await mayPlay();
+        if (!players.isVip(h)) throw new Error(`Claiming the VIP seat needs at least ${players.rules().vipPct}% of the token supply. You can still sit there when it's free.`);
+        const status = table.claimVip({ ...user, tier: h.tier, vip: true }, Number(seat));
+        return { status };
+      })
+    );
+    socket.on('cancelVip', (_p, ack) => reply(ack, () => (need(), table.cancelVipClaim(user.id), {})));
 
     socket.on('leave', (_p, ack) => reply(ack, () => (need(), table.leave(user.id), {})));
     socket.on('bet', ({ amount } = {}, ack) => reply(ack, () => (need(), table.setBet(user.id, Number(amount)), me())));

@@ -53,8 +53,8 @@ export const config = {
   // Holder tiers: Name:minPercentOfSupply:cashbackPercent, lowest first (editable on /admin).
   // Cashback pays back that % of a losing round.
   holderTiers: parseTiers(env.HOLDER_TIERS || 'Holder:0.1:0,Silver:0.25:0,Gold:0.5:0,Diamond:1:0'),
-  vipSeats: (env.VIP_SEATS ?? '3').split(',').filter((x) => x !== '').map(Number), // seats only for VIP tiers (0-6, 3 = middle)
-  vipMinTier: env.VIP_MIN_TIER || 'Gold',
+  vipSeats: (env.VIP_SEATS ?? '3').split(',').filter((x) => x !== '').map(Number), // VIP seat(s) (0-6, 3 = middle). Anyone sits there when free.
+  vipMinPct: num(env.VIP_MIN_PCT, 1), // % of supply to claim the VIP seat between rounds (editable on /admin)
   solanaRpcUrl: env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
 
   // ---------- Real-money betting (set CURRENCY=USDC) ----------

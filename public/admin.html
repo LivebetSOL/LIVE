@@ -43,15 +43,16 @@
     <form id="brForm" class="grid"></form>
     <div id="risk" class="risk"></div>
     <p class="muted">The risk figures are an estimate from a simple model (house edge about 0.45% against basic-strategy players, seats move together because they share the dealer's hand). Use them to compare settings. Creator-fee income lowers the risk and is counted when the inflow boost is on.</p>
-    <h2>Who can play: token holding</h2>
-    <p class="muted">Holdings are a share of the token's total supply. Everyone at the table is checked again before every round; anyone below the minimum is stood up.</p>
+    <h2>Holder perks: token holding</h2>
+    <p class="muted">Anyone signed in can play. Holding the token unlocks the perks. Holdings are a share of the token's total supply, checked again before every round. VIPs (at or above the VIP share) can claim the middle VIP seat between rounds; anyone else can sit there while it's free. A VIP in the VIP seat can't be bumped and gets double drop odds.</p>
     <form id="holdForm" class="grid">
-      <div><label>Minimum to play, % of supply</label><input id="h_min" type="number" step="0.01" min="0" max="100"></div>
+      <div><label>Minimum for holder perks, % of supply</label><input id="h_min" type="number" step="0.01" min="0" max="100"></div>
+      <div><label>VIP (can claim the VIP seat), % of supply</label><input id="h_vip" type="number" step="0.01" min="0.01" max="100"></div>
     </form>
     <table id="tierTable"></table>
     <p><button type="button" id="holdSave" class="ok">Save holding rules</button> <span class="muted" id="holdMsg"></span></p>
     <h2>Free-bet drops (holder perk)</h2>
-    <p class="muted">Seated token holders get free-bet money now and then. It can only be bet, never withdrawn; a winning free bet pays its winnings, not the free stake. The daily budget is a share of the creator fees earned in the last 24 hours, so drops grow and come more often as fees grow. Sizes are $0.50 to $25: mostly near the typical size, now and then a big one. Drops are spread over the hours the table is busy and only run while enough holders are seated.</p>
+    <p class="muted">Seated token holders get free-bet money now and then. It can only be bet, never withdrawn; a winning free bet pays its winnings, not the free stake. The budget runs on a rolling window (an hour by default): a share of the creator fees received in the last window is dropped over the next one, so drops grow and come more often as fees grow. Budget that isn't dropped carries over for one more window, then lapses. Sizes are $0.50 to $25: mostly near the typical size, now and then a big one. Drops only run (and the clock only counts) while enough holders are seated. A VIP in the VIP seat has double odds.</p>
     <div class="cards" id="dropCards"></div>
     <h3>Give a drop by hand</h3>
     <div class="grid manual">
@@ -63,14 +64,14 @@
     <h3>Automatic drops</h3>
     <form id="dropForm" class="grid">
       <div><label>Drops on</label><select id="d_enabled"><option value="1">On</option><option value="0">Off</option></select></div>
-      <div><label>Daily budget, % of 24 h fee income</label><input id="d_feePct" type="number" step="1" min="0" max="100"></div>
-      <div><label>Aim for this many drops a day</label><input id="d_dropsPerDay" type="number" step="1" min="1"></div>
+      <div><label>Budget window, minutes</label><input id="d_windowMinutes" type="number" step="5" min="5" max="1440"></div>
+      <div><label>Budget, % of the window's fee income</label><input id="d_feePct" type="number" step="1" min="0" max="100"></div>
+      <div><label>Aim for this many drops per window</label><input id="d_dropsPerWindow" type="number" step="1" min="1"></div>
       <div><label>Drop sizes, $ (comma separated)</label><input id="d_sizesUsd" type="text"></div>
       <div><label>Big-drop chance, %</label><input id="d_bigChancePct" type="number" step="1" min="0" max="100"></div>
-      <div><label>Busy hours per day (drops spread over them)</label><input id="d_openHoursPerDay" type="number" step="1" min="1" max="24"></div>
       <div><label>Holders seated for drops to run</label><input id="d_minHolders" type="number" step="1" min="1"></div>
-      <div><label>Extra fixed budget per day, $</label><input id="d_fixedDailyUsd" type="number" step="1" min="0"></div>
-      <div><label>Cap, % of bankroll per day (0 = no cap)</label><input id="d_bankrollCapPct" type="number" step="0.5" min="0"></div>
+      <div><label>Extra fixed budget per window, $</label><input id="d_fixedUsd" type="number" step="0.5" min="0"></div>
+      <div><label>Cap, % of bankroll per window (0 = no cap)</label><input id="d_bankrollCapPct" type="number" step="0.5" min="0"></div>
       <div><label>Lowest tier that can win</label><select id="d_minTier"></select></div>
       <div class="save"><button class="ok" type="submit">Save drops</button><button type="button" id="dropNow">Random drop now</button></div>
     </form>
@@ -187,18 +188,19 @@
     try { h = await api('/api/admin/holding'); } catch { return; }
     if (document.activeElement && document.activeElement.closest('#holdForm, #tierTable')) return;
     $('h_min').value = h.minPct;
+    $('h_vip').value = h.vipPct;
     $('tierTable').innerHTML = '<tr><th>Tier</th><th>From % of supply</th><th>Cashback on losing rounds, %</th></tr>' +
       h.tiers.map((t, i) => `<tr><td><input data-i="${i}" data-k="name" value="${esc(t.name)}"></td><td><input data-i="${i}" data-k="pct" type="number" step="0.01" min="0" value="${t.pct}"></td><td><input data-i="${i}" data-k="cashbackPct" type="number" step="0.5" min="0" max="50" value="${t.cashbackPct}"></td></tr>`).join('');
   }
   $('holdSave').onclick = async () => {
     const tiers = [];
     document.querySelectorAll('#tierTable input').forEach((el) => { const i = +el.dataset.i; tiers[i] ||= {}; tiers[i][el.dataset.k] = el.dataset.k === 'name' ? el.value : Number(el.value); });
-    try { await api('/api/admin/holding', { minPct: Number($('h_min').value), tiers }); $('holdMsg').textContent = 'Saved.'; loadHolding(); }
+    try { await api('/api/admin/holding', { minPct: Number($('h_min').value), vipPct: Number($('h_vip').value), tiers }); $('holdMsg').textContent = 'Saved.'; loadHolding(); }
     catch (err) { $('holdMsg').textContent = err.message; }
   };
   let dr = null;
   const minorFmt = (m) => (dr.currency === 'PLAY' ? '$' + (m / 100).toFixed(2) + ' (play)' : dr.currency === 'USDC' ? usdc(m) : sol(m) + ' ' + dr.currency);
-  const DROP_KEYS = ['feePct', 'dropsPerDay', 'bigChancePct', 'openHoursPerDay', 'minHolders', 'fixedDailyUsd', 'bankrollCapPct'];
+  const DROP_KEYS = ['windowMinutes', 'feePct', 'dropsPerWindow', 'bigChancePct', 'minHolders', 'fixedUsd', 'bankrollCapPct'];
   $('m_sizes').onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
     [...$('m_sizes').children].forEach((x) => x.classList.toggle('on', x === b));
@@ -209,14 +211,16 @@
     if ($('m_seat').value === '') return alertLike('Nobody is seated.');
     try { const r = await api('/api/admin/drops/manual', { seat: Number($('m_seat').value), usd }); loadDrops(r.result); } catch (err) { alertLike(err.message); }
   };
+  const winText = (m) => (m === 60 ? 'hour' : m % 60 === 0 ? m / 60 + ' h' : m + ' min');
   async function loadDrops(result) {
     try { dr = await api('/api/admin/drops'); } catch { return; }
     const st = dr.settings;
     $('dropCards').innerHTML = [
-      ['Creator fees, last 24 h', minorFmt(dr.feeIncome24h)],
-      ['Drop budget today', minorFmt(dr.budgetMinor) + ' · ' + minorFmt(dr.budgetLeft) + ' left'],
-      ['Dropped in the last 24 h', minorFmt(dr.droppedToday)],
-      ['Pace', dr.averageMinutes ? `~${dr.dropsPerDay} a day, typical $${dr.typicalUsd}, every ~${dr.averageMinutes} min of busy table` : 'budget too small for a drop'],
+      [`Creator fees, last ${winText(dr.windowMinutes)}`, minorFmt(dr.feeIncome)],
+      ['Drop budget this window', minorFmt(dr.budgetMinor)],
+      ['Available now (with carry-over)', minorFmt(dr.available)],
+      [`Dropped, last ${winText(dr.windowMinutes)} · 24 h`, minorFmt(dr.droppedWindow) + ' · ' + minorFmt(dr.dropped24h)],
+      ['Pace', dr.averageMinutes ? `~${dr.dropsPerWindow} per ${winText(dr.windowMinutes)}, typical $${dr.typicalUsd}, every ~${dr.averageMinutes} min of busy table` : 'nothing available for a drop yet'],
       ['Next drop (estimate)', !st.enabled ? 'off' : !dr.averageMinutes ? '–' : dr.nextAt ? new Date(dr.nextAt).toLocaleTimeString() : `waits for ${st.minHolders} holders at the table`],
       ['Can win a drop right now', dr.eligibleNow.length ? dr.eligibleNow.join(', ') : 'nobody seated qualifies'],
       ['Free-bet money held by players', minorFmt(dr.outstanding)],

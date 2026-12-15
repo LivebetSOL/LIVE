@@ -24,7 +24,7 @@ const SUPPLY = 100_000; // so 1,000 tokens = 1%
 function setup(over = {}, balances = {}) {
   const db = openDb(':memory:');
   const ledger = new Ledger(db);
-  const cfg = { ...config, tokenMint: MINT, gateEnabled: true, minHoldPct: 0.1, holderTiers: tiers, vipSeats: [3], vipMinTier: 'Gold', ...over };
+  const cfg = { ...config, tokenMint: MINT, gateEnabled: true, minHoldPct: 0.1, holderTiers: tiers, vipSeats: [3], vipMinPct: 1, ...over };
   const auth = new Auth(db, ledger);
   const players = new Players({ db, ledger, config: cfg, real: cfg.currency === 'USDC', tokenBalance: async (w) => balances[w] ?? 0, tokenSupply: async () => SUPPLY });
   return { db, ledger, cfg, auth, players };
@@ -167,12 +167,16 @@ test('stats add up per round and Gold holders get cashback on a losing round', (
   assert.equal(players.recordRound(u.id, 'PLAY', [{ bet: 100, payout: 0, result: 'lose' }], 3, 'Silver'), 0);
 });
 
-test('VIP seat needs the VIP tier, and profile edits are checked', async () => {
+test('VIP is 1% of supply (adjustable), and profile edits are checked', async () => {
   const { auth, players } = setup();
-  assert.equal(players.canUseVipSeat('Silver'), false);
-  assert.equal(players.canUseVipSeat('Gold'), true);
-  assert.equal(players.canUseVipSeat(null), false);
+  assert.equal(players.isVip({ ok: true, share: 0.99 }), false);
+  assert.equal(players.isVip({ ok: true, share: 1 }), true);
+  assert.equal(players.isVip({ ok: false, share: 3 }), false);
+  assert.deepEqual(players.perks().map((p) => p.vipSeat), [false, true, true]);
+  players.saveRules({ vipPct: 2 });
+  assert.equal(players.isVip({ ok: true, share: 1.5 }), false);
   assert.deepEqual(players.perks().map((p) => p.vipSeat), [false, false, true]);
+  assert.throws(() => players.saveRules({ vipPct: 0 }), /VIP seat threshold/);
   const u = auth.register('profiled', 'password').user;
   players.setProfile(u, { name: 'Neon Ace', avatar: '🐺' });
   assert.throws(() => players.setProfile(u, { avatar: '<script>' }), /avatars/);
@@ -202,15 +206,15 @@ function tableSetup(seed = 0.1) {
 
 test('drops: budget from fee income, fixed sizes, only while enough holders sit, manual drops', () => {
   const { drops, ledger, u, players, auth, table } = tableSetup();
-  // play table: no fee income, so only the fixed budget
-  drops.saveSettings({ fixedDailyUsd: 3, feePct: 20, minHolders: 1, minTier: '' });
+  // play table: no fee income, so only the fixed budget ($1.50 a window, two windows available at first)
+  drops.saveSettings({ fixedUsd: 1.5, feePct: 20, minHolders: 1, minTier: '' });
   const d = drops.dropNow();
   assert.equal(d.userId, u.id);
   assert.ok([50, 100, 200].includes(d.amount)); // $0.50, $1 or $2 fit the $3 budget
   for (let i = 0; i < 10; i++) drops.dropNow();
   assert.ok(drops.droppedSince(0) <= 300);
-  assert.equal(drops.dropNow().skipped, 'daily budget used');
-  drops.saveSettings({ fixedDailyUsd: 100, minTier: 'Gold' });
+  assert.equal(drops.dropNow().skipped, 'budget used');
+  drops.saveSettings({ fixedUsd: 100, minTier: 'Gold' });
   assert.equal(drops.dropNow().skipped, 'no eligible players');
   // A watcher who is not seated never gets one, even as Gold.
   const w = auth.register('watcher', 'password').user;
@@ -226,21 +230,31 @@ test('drops: budget from fee income, fixed sizes, only while enough holders sit,
   assert.throws(() => drops.dropManual(5, 1), /Nobody is sitting/);
 });
 
-test('drop pace: more fee income means bigger drops, then more of them; quiet tables wait', () => {
+test('drop pace: hourly budget from the last hour of fees; bigger drops, then more of them; quiet tables wait', () => {
   const { drops, table, players, auth } = tableSetup();
-  let fee = 50e2; // $50 of fees a day (play table: cents)
-  drops.feeIncome24h = () => fee;
-  drops.saveSettings({ fixedDailyUsd: 0, feePct: 20, dropsPerDay: 20, openHoursPerDay: 8, minHolders: 2 });
-  assert.equal(drops.typicalUsd(), 0.5); // $10 budget -> 50-cent drops
-  fee = 500e2;
-  assert.equal(drops.typicalUsd(), 5); // $100 -> $5 drops, one every 24 min of busy table
-  assert.equal(Math.round(drops.averageGap() / 60_000), 24);
-  fee = 2000e2;
-  assert.equal(drops.typicalUsd(), 5); // size stops at $5, frequency goes up
-  assert.equal(Math.round(drops.averageGap() / 60_000), 6);
-  // only one holder seated: no drop however long it waits
+  let hour = 10e2; // fees in the last hour (play table: cents)
+  let prev = 0; // fees in the hour before
   let t = 1e12;
   drops.now = () => t;
+  drops.feeIncome = (since) => (since <= t - 2 * 3_600_000 + 1 ? hour + prev : hour);
+  drops.saveSettings({ fixedUsd: 0, feePct: 20, dropsPerWindow: 3, windowMinutes: 60, minHolders: 2 });
+  assert.equal(drops.budget(), 200); // $10 fees -> $2 this hour
+  assert.equal(drops.typicalUsd().toFixed(2), '0.67'); // -> drops of 50 cents to $1, 3 in the hour
+  assert.equal(Math.round(drops.averageGap() / 60_000), 20);
+  hour = 100e2;
+  assert.equal(drops.typicalUsd(), 5); // $20 -> $5 drops (capped), every 15 min
+  hour = 400e2;
+  assert.equal(drops.typicalUsd(), 5); // size stops at $5, frequency goes up
+  assert.equal(Math.round(drops.averageGap() / 60_000), 4); // $80 -> 16 drops an hour
+  // carry-over: what the hour before earned and didn't drop is still there, for one more hour only
+  hour = 0; prev = 100e2;
+  assert.equal(drops.budget(), 0);
+  assert.equal(drops.available(), 2000);
+  drops.saveSettings({ windowMinutes: 30 });
+  assert.throws(() => drops.saveSettings({ windowMinutes: 1 }), /5 to 1440/);
+  drops.saveSettings({ windowMinutes: 60 });
+  hour = 100e2; prev = 0;
+  // only one holder seated: no drop however long it waits
   drops.tick();
   t += 3_600_000; drops.tick();
   assert.equal(drops.droppedSince(0), 0);
@@ -249,6 +263,18 @@ test('drop pace: more fee income means bigger drops, then more of them; quiet ta
   table.sit({ ...v, tier: 'Holder' }, 3);
   for (let i = 0; i < 40; i++) { t += 60_000; drops.tick(); }
   assert.ok(drops.droppedSince(0) > 0);
+});
+
+test('a VIP in the VIP seat has double drop odds', () => {
+  const { drops, table, players, auth, u } = tableSetup(0.5);
+  const v = auth.register('bigholder', 'password').user;
+  players.cache.set(v.id, { at: Date.now(), wallet: 'v', info: { ok: true, tier: 'Silver', share: 1.5 } });
+  table.sit({ ...v, tier: 'Silver', vip: true }, 3);
+  drops.saveSettings({ fixedUsd: 100, minHolders: 1 });
+  // weights 1 (seat 0) and 2 (VIP seat): a roll of 0.5 of 3 lands on the VIP
+  assert.equal(drops.dropNow().userId, v.id);
+  drops.random = () => 0.3; // 0.9 of 3 -> seat 0
+  assert.equal(drops.dropNow().userId, u.id);
 });
 
 test('a free bet pays only its winnings; a push returns it as free-bet money; it cannot be withdrawn as real money', () => {

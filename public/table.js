@@ -52,7 +52,7 @@
     renderChips();
     setupStream();
     $('gateNote').textContent = c.gateEnabled || c.demo
-      ? `Anyone with an account can play. Token holders (at least ${c.minHoldPct}% of the supply) also get free-bet drops, a tier badge, the VIP seat and Bet Behind: connect the wallet that holds it, or make your first deposit from it.${c.demo ? ' The preview has a sample deposit button.' : ''} Guests can watch and chat.`
+      ? `Anyone with an account can play. Token holders (at least ${c.minHoldPct}% of the supply) also get free-bet drops, a tier badge and Bet Behind, and big holders (${c.vipPct ?? 1}%+) can claim the VIP seat: connect the wallet that holds it, or make your first deposit from it.${c.demo ? ' The preview has a sample deposit button.' : ''} Guests can watch and chat.`
       : 'Connect a wallet or create an account to play. Guests can watch and chat.';
     $('guestBox').style.display = c.allowGuests ? '' : 'none';
     if (c.demo) {
@@ -565,12 +565,13 @@
         const p = seatPos(i);
         el.style.left = p.x * 100 + '%';
         el.style.top = p.y * 100 + '%';
-        el.innerHTML = `<div class="hands"></div><button class="spot" title="Seat ${i + 1}"><span class="ring"></span><span class="sit-label">Sit</span><span class="stack"></span></button><span class="spot-amt"></span><div class="bb-wrap"><button class="bb">+ Bet behind</button><button class="bb-x" title="Take your Bet Behind back">×</button></div><span class="bb-count"></span><div class="tag"><span class="ava-slot"></span><div class="who"><div class="seat-name"></div><span class="holder">Holder</span></div></div>`;
+        el.innerHTML = `<div class="hands"></div><button class="spot" title="Seat ${i + 1}"><span class="ring"></span><span class="sit-label">Sit</span><span class="stack"></span></button><span class="spot-amt"></span><div class="bb-wrap"><button class="bb">+ Bet behind</button><button class="bb-x" title="Take your Bet Behind back">×</button></div><button class="claim" title="VIP holders can take the VIP seat between rounds">👑 Claim VIP seat</button><span class="vip-crown">👑 VIP</span><span class="bb-count"></span><div class="tag"><span class="ava-slot"></span><div class="who"><div class="seat-name"></div><span class="holder">Holder</span></div></div>`;
         el.querySelector('.tag').onclick = () => { const s = state.seats[i]; if (s) window.BJProfile?.peek(s.userId, el.querySelector('.tag')); };
         el.classList.toggle('vip', (cfg.vipSeats || []).includes(i));
         el.querySelector('.spot').onclick = () => onSpot(i);
         el.querySelector('.bb').onclick = () => betBehind(i, +1);
         el.querySelector('.bb-x').onclick = () => betBehind(i, 0);
+        el.querySelector('.claim').onclick = () => claimVip(i);
         wrap.appendChild(el);
       }
     }
@@ -585,6 +586,14 @@
       const total = behind.reduce((a, b) => a + b.amount, 0);
       el.querySelector('.bb-count').textContent = behind.length ? `${behind.length} behind · ${fmt(total, cfg.currency)}` : '';
       el.classList.toggle('my-bb', !!mineB);
+      // VIP seat: a VIP sitting there glows gold and can't be bumped; other VIPs can claim it between rounds
+      const vipSeat = (cfg.vipSeats || []).includes(i);
+      const claim = vipSeat && (state.vipClaims || []).find((c) => c.seat === i);
+      const between = ['IDLE', 'BETTING', 'RESULT'].includes(state.phase);
+      el.classList.toggle('vip-on', !!(vipSeat && s && s.vip && !s.leaving));
+      const showClaim = vipSeat && s && !s.vip && i !== mine && me && !me.user.guest && amVip() && between;
+      el.classList.toggle('can-claim', !!(showClaim || (claim && me && claim.userId === me.user.id)));
+      el.querySelector('.claim').textContent = claim && me && claim.userId === me.user.id ? '⏳ Waiting for a free seat · cancel' : claim ? `👑 ${claim.name} is waiting` : '👑 Claim VIP seat';
       el.classList.toggle('empty', !s);
       el.classList.toggle('locked', !s && mine !== -1);
       el.classList.toggle('mine', i === mine);
@@ -682,6 +691,20 @@
     socket.emit('behind', { seat: i, amount }, (r) => {
       if (r.ok) sfx.chip();
       else toast(r.error, 'lose');
+    });
+  }
+
+  function amVip() {
+    return !!(me?.holder?.ok && cfg.vipPct != null && (me.holder.share ?? 0) >= cfg.vipPct);
+  }
+
+  function claimVip(i) {
+    const c = (state.vipClaims || []).find((x) => x.seat === i);
+    if (c && c.userId === me.user.id) return socket.emit('cancelVip', {}, () => toast('VIP seat claim cancelled.'));
+    socket.emit('claimVip', { seat: i }, (r) => {
+      if (!r.ok) return toast(r.error, 'lose');
+      if (r.status === 'waiting') toast('The table is full. You get the VIP seat as soon as a seat frees up for its player.');
+      else toast('👑 The VIP seat is yours.', 'win');
     });
   }
 

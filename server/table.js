@@ -29,6 +29,8 @@ export class Table {
     this.limitsProvider = limitsProvider; // () => { min, max, exposureCap } in minor units, read at each round start
     this.behind = []; // Bet Behind: { seat, userId, name, amount, result, payout }
     this.cooldowns = new Map(); // userId -> time they may sit again (after losing a seat for not betting)
+    this.vipClaims = new Map(); // VIP seat index -> { user } waiting for a free seat to move the occupant to
+    this.onVip = () => {}; // (text) announcements for the chat
     this.now = () => Date.now();
 
     this.phase = 'IDLE';
@@ -126,20 +128,126 @@ export class Table {
   }
 
   // ---------- seating ----------
-  sit(user, seatIdx) {
-    if (!(seatIdx >= 0 && seatIdx < SEAT_COUNT)) throw new Error('No such seat.');
-    if (this.seats[seatIdx]) throw new Error('That seat is taken.');
+  _canSit(user) {
     if (this.seatOf(user.id) !== -1) throw new Error('You already have a seat.');
     const wait = (this.cooldowns.get(user.id) || 0) - this.now();
     if (wait > 0) throw new Error(`You lost your seat for not betting. You can sit again in ${Math.ceil(wait / 1000)} seconds.`);
+    if (this.behind.some((b) => b.userId === user.id) && this.phase !== 'BETTING') throw new Error('Your Bet Behind is still in play. Take a seat after this round.');
+  }
+
+  _place(user, seatIdx) {
     // Seated players can't bet behind: a Bet Behind is returned when its owner sits down.
-    if (this.behind.some((b) => b.userId === user.id)) {
-      if (this.phase !== 'BETTING') throw new Error('Your Bet Behind is still in play. Take a seat after this round.');
-      this._refundBehind((b) => b.userId === user.id, 'You took a seat, so your Bet Behind was returned.');
-    }
-    this.seats[seatIdx] = { userId: user.id, name: user.name, holder: !!user.tier, tier: user.tier || null, avatar: user.avatar || null, bet: 0, lastBet: 0, hands: [], leaving: false };
+    if (this.behind.some((b) => b.userId === user.id)) this._refundBehind((b) => b.userId === user.id, 'You took a seat, so your Bet Behind was returned.');
+    this.seats[seatIdx] = { userId: user.id, name: user.name, holder: !!user.tier, tier: user.tier || null, vip: !!user.vip, avatar: user.avatar || null, bet: 0, lastBet: 0, hands: [], leaving: false };
+  }
+
+  sit(user, seatIdx) {
+    if (!(seatIdx >= 0 && seatIdx < SEAT_COUNT)) throw new Error('No such seat.');
+    if (this.seats[seatIdx]) throw new Error('That seat is taken.');
+    this._canSit(user);
+    this._place(user, seatIdx);
+    this._cancelClaimsOf(user.id, seatIdx);
     if (this.phase === 'IDLE') this.startBetting();
     this._changed();
+  }
+
+  // ---------- VIP seat ----------
+  // Anyone can sit in the VIP seat while it's free. A VIP (a big holder, checked by the caller) can claim it
+  // between rounds: if the claimant has a seat they swap; otherwise the occupant moves to a free seat, or,
+  // with the table full, the claim waits for the next free seat. A VIP in the seat can't be bumped.
+  _between() {
+    return ['IDLE', 'BETTING', 'RESULT'].includes(this.phase);
+  }
+
+  _moveSeats(moves) {
+    // moves: [[from, to], ...] applied at once (a swap is two moves); Bet Behind follows its player
+    const snap = this.seats.slice();
+    for (const [from] of moves) this.seats[from] = null;
+    for (const [from, to] of moves) this.seats[to] = snap[from];
+    for (const b of this.behind) {
+      const m = moves.find(([from]) => from === b.seat);
+      if (m) b.seat = m[1];
+    }
+  }
+
+  _freeSeat() {
+    const vip = this.cfg.vipSeats || [];
+    return this.seats.findIndex((x, i) => !x && !vip.includes(i));
+  }
+
+  /** Try to carry out a claim. Returns 'seated' | 'swapped' | 'moved' | 'waiting'. Throws if it can't happen. */
+  _claim(user, seatIdx) {
+    const occ = this.seats[seatIdx];
+    const mine = this.seatOf(user.id);
+    if (occ && occ.userId === user.id) throw new Error('You are already in the VIP seat.');
+    if (occ?.vip && !occ.leaving) throw new Error('Another VIP holds that seat, and a VIP can\'t be bumped.');
+    if (!occ) {
+      if (mine !== -1) this._moveSeats([[mine, seatIdx]]);
+      else this._place(user, seatIdx);
+      return 'seated';
+    }
+    if (occ.leaving) return 'waiting'; // frees itself when the round ends
+    if (mine !== -1) {
+      this._moveSeats([[mine, seatIdx], [seatIdx, mine]]);
+      this.onEvent(occ.userId, { type: 'toast', text: `A VIP holder claimed the VIP seat. You swapped seats with them and keep your bet.` });
+      return 'swapped';
+    }
+    const free = this._freeSeat();
+    if (free === -1) return 'waiting';
+    this._moveSeats([[seatIdx, free]]);
+    this._place(user, seatIdx);
+    this.onEvent(occ.userId, { type: 'toast', text: `A VIP holder claimed the VIP seat. You were moved to another seat and keep your bet.` });
+    return 'moved';
+  }
+
+  claimVip(user, seatIdx) {
+    if (!(this.cfg.vipSeats || []).includes(seatIdx)) throw new Error('That is not the VIP seat.');
+    if (!user.vip) throw new Error('Only VIP holders can claim the VIP seat.');
+    if (!this._between()) throw new Error('You can claim the VIP seat between rounds. Try again when this hand is over.');
+    if (this.seatOf(user.id) === -1) this._canSit(user);
+    const waiting = this.vipClaims.get(seatIdx);
+    if (waiting && waiting.user.id !== user.id) throw new Error(`${waiting.user.name} is already waiting to claim the VIP seat.`);
+    const r = this._claim(user, seatIdx);
+    if (r === 'waiting') this.vipClaims.set(seatIdx, { user, at: this.now() });
+    else {
+      this.vipClaims.delete(seatIdx);
+      this.onVip(`👑 ${user.name} claimed the VIP seat.`);
+    }
+    if (this.phase === 'IDLE' && r !== 'waiting') this.startBetting();
+    this._changed();
+    return r;
+  }
+
+  cancelVipClaim(userId) {
+    for (const [i, c] of this.vipClaims) if (c.user.id === userId) this.vipClaims.delete(i);
+    this._changed();
+  }
+
+  _cancelClaimsOf(userId, exceptSeat) {
+    // sitting somewhere keeps a VIP claim (it becomes a swap); sitting in the claimed seat ends it
+    for (const [i, c] of this.vipClaims) if (c.user.id === userId && i === exceptSeat) this.vipClaims.delete(i);
+  }
+
+  /** Carry out waiting claims once a seat is free. Called between rounds. */
+  _runVipClaims() {
+    for (const [i, c] of [...this.vipClaims]) {
+      const occ = this.seats[i];
+      let r;
+      try {
+        if (occ?.vip && !occ.leaving) throw new Error('Another VIP took the VIP seat, so your claim was cancelled.');
+        if (this.seatOf(c.user.id) === -1) this._canSit(c.user);
+        r = this._claim(c.user, i);
+      } catch (e) {
+        this.vipClaims.delete(i);
+        this.onEvent(c.user.id, { type: 'toast', text: e.message });
+        continue;
+      }
+      if (r !== 'waiting') {
+        this.vipClaims.delete(i);
+        this.onEvent(c.user.id, { type: 'toast', text: 'A seat freed up: you are now in the VIP seat.' });
+        this.onVip(`👑 ${c.user.name} claimed the VIP seat.`);
+      }
+    }
   }
 
   leave(userId) {
@@ -159,6 +267,7 @@ export class Table {
       if (this.turn && this.turn.seat === i && !this.pending) this._nextTurn();
     } else {
       this.seats[i] = null;
+      if (['IDLE', 'BETTING'].includes(this.phase)) this._runVipClaims();
     }
     this._changed();
   }
@@ -166,6 +275,7 @@ export class Table {
   // ---------- betting ----------
   startBetting() {
     this._clearTimer();
+    this.behind = []; // last round's Bet Behinds are settled
     for (let i = 0; i < SEAT_COUNT; i++) {
       const s = this.seats[i];
       if (!s) continue;
@@ -177,6 +287,7 @@ export class Table {
       s.bet = 0;
       s.betBonus = 0;
     }
+    this._runVipClaims();
     if (!this.seats.some(Boolean)) {
       this.phase = 'IDLE';
       this.roundId = null;
@@ -616,11 +727,13 @@ export class Table {
           lastBet: s.lastBet,
           leaving: s.leaving,
           skipped: s.skipped || 0,
+          vip: !!s.vip,
           hands: s.hands.map((h) => ({ ...h, value: handValue(h.cards), blackjack: isBlackjack(h) })),
         }
       ),
       history: this.history,
       limits: this.limits,
+      vipClaims: [...this.vipClaims].map(([seat, c]) => ({ seat, userId: c.user.id, name: c.user.name })),
       behind: this.behind.map(({ seat, userId, name, amount, result }) => ({ seat, userId, name, amount, result })),
     };
   }

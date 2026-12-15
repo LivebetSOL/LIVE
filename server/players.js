@@ -47,7 +47,7 @@ export class Players {
   rules() {
     const raw = this.db.prepare("SELECT v FROM kv WHERE k = 'holding'").get()?.v;
     const saved = raw ? JSON.parse(raw) : {};
-    return { minPct: saved.minPct ?? this.cfg.minHoldPct, tiers: saved.tiers ?? this.cfg.holderTiers };
+    return { minPct: saved.minPct ?? this.cfg.minHoldPct, vipPct: saved.vipPct ?? this.cfg.vipMinPct, tiers: saved.tiers ?? this.cfg.holderTiers };
   }
 
   saveRules(b) {
@@ -57,6 +57,11 @@ export class Players {
       const v = Number(b.minPct);
       if (!(v >= 0 && v <= 100)) throw new Error('Minimum hold must be between 0 and 100%.');
       out.minPct = v;
+    }
+    if (b.vipPct !== undefined) {
+      const v = Number(b.vipPct);
+      if (!(v > 0 && v <= 100)) throw new Error('The VIP seat threshold must be between 0 and 100% of supply.');
+      out.vipPct = v;
     }
     if (b.tiers !== undefined) {
       if (!Array.isArray(b.tiers) || !b.tiers.length || b.tiers.length > 6) throw new Error('Give 1 to 6 tiers.');
@@ -215,19 +220,18 @@ export class Players {
   }
 
   perks() {
-    const vip = this.cfg.vipSeats.length ? this.cfg.vipMinTier : null;
+    const { vipPct } = this.rules();
     return this.tiers().map((t) => ({
       name: t.name,
       pct: t.pct,
       cashbackPct: t.cashbackPct,
-      vipSeat: !!vip && this.tierRank(t.name) >= this.tierRank(vip),
+      vipSeat: this.cfg.vipSeats.length > 0 && t.pct >= vipPct,
     }));
   }
 
-  canUseVipSeat(tierName) {
-    if (!this.cfg.vipSeats.length) return true;
-    const need = this.tierRank(this.cfg.vipMinTier);
-    return need === -1 || (tierName != null && this.tierRank(tierName) >= need);
+  /** VIP: holds at least vipPct % of supply. A VIP can claim the VIP seat and can't be bumped from it. */
+  isVip(h) {
+    return !!(this.cfg.vipSeats.length && h?.ok && h.share != null && h.share >= this.rules().vipPct);
   }
 }
 

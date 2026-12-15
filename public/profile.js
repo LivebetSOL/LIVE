@@ -83,10 +83,10 @@
     const tiers = cfg.tiers || [];
     $('perks').innerHTML = tiers.map((t, i) => {
       const list = ['Coloured badge on your seat and in chat', 'Free-bet drops while you sit at the table'];
-      if (t.vipSeat) list.push('VIP seat');
+      if (t.vipSeat) list.push('Claim the VIP seat between rounds (double drop odds there)');
       if (t.cashbackPct) list.push(`${t.cashbackPct}% cashback on losing rounds`);
       return `<div class="perk ${'t' + Math.min(3, i)} ${t.name === p.tier ? 'me' : ''}"><div>${tierBadge(t.name)}<small>${t.pct}%+ of supply</small></div><div>${list.join(' · ')}</div></div>`;
-    }).join('') + `<p class="muted small" style="margin-top:6px">You need at least ${cfg.minHoldPct}% of the supply to play. Holdings are checked again before every round. Free bets can only be bet, not withdrawn. If one wins, the winnings are yours.</p>`;
+    }).join('') + `<p class="muted small" style="margin-top:6px">Anyone can play. Holder perks start at ${cfg.minHoldPct}% of the supply. Anyone can sit in the VIP seat while it's free; holders with ${cfg.vipPct ?? 1}%+ can claim it, and nobody can bump them from it. Holdings are checked again before every round. Free bets can only be bet, not withdrawn. If one wins, the winnings are yours.</p>`;
   }
 
   function renderHolder() {

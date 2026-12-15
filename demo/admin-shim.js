@@ -42,25 +42,29 @@
     return { min: Math.min(0.5 * USD, max), max, exposureCap: Math.floor((effective * settings.exposurePct) / 100), bankroll, effective };
   }
 
-  const holding = { minPct: 0.1, tiers: [{ name: 'Holder', pct: 0.1, cashbackPct: 0 }, { name: 'Silver', pct: 0.25, cashbackPct: 0 }, { name: 'Gold', pct: 0.5, cashbackPct: 0 }, { name: 'Diamond', pct: 1, cashbackPct: 0 }] };
-  // Drops: budget = 20% of the last 24 h of creator fees (the sample fees above), sizes $0.50-$25.
+  const holding = { minPct: 0.1, vipPct: 1, tiers: [{ name: 'Holder', pct: 0.1, cashbackPct: 0 }, { name: 'Silver', pct: 0.25, cashbackPct: 0 }, { name: 'Gold', pct: 0.5, cashbackPct: 0 }, { name: 'Diamond', pct: 1, cashbackPct: 0 }] };
+  // Drops: budget = 20% of the creator fees of the last hour (sample: $38 this hour, $31 the hour before), sizes $0.50-$25.
+  const feeHours = [38, 31];
   const drops = {
-    settings: { enabled: true, feePct: 20, fixedDailyUsd: 0, bankrollCapPct: 0, dropsPerDay: 20, sizesUsd: [0.5, 1, 2, 5, 10, 25], bigChancePct: 5, openHoursPerDay: 8, minHolders: 2, minTier: '' },
+    settings: { enabled: true, windowMinutes: 60, feePct: 20, fixedUsd: 0, bankrollCapPct: 0, dropsPerWindow: 3, sizesUsd: [0.5, 1, 2, 5, 10, 25], bigChancePct: 5, minHolders: 2, minTier: '' },
     tiers: ['Holder', 'Silver', 'Gold', 'Diamond'], currency: 'USDC', open: true,
     eligibleNow: ['solwhale', 'mika', 'degen_42'], outstanding: 3e6,
-    seats: [{ seat: 1, name: 'solwhale', tier: 'Diamond' }, { seat: 4, name: 'mika', tier: 'Silver' }, { seat: 6, name: 'degen_42', tier: 'Holder' }],
+    seats: [{ seat: 1, name: 'solwhale', tier: 'Diamond' }, { seat: 3, name: 'mika', tier: 'Silver' }, { seat: 6, name: 'degen_42', tier: 'Holder' }],
     recent: [{ at: now - 0.3 * H, name: 'mika', amount: 2e6 }, { at: now - 0.8 * H, name: 'degen_42', amount: 1e6 }, { at: now - 1.4 * H, name: 'solwhale', amount: 10e6 }, { at: now - 2 * H, name: 'mika', amount: 0.5e6 }],
   };
   function dropStatus() {
     const st = drops.settings;
-    const fee = conversions.reduce((a, x) => a + x, 0) * USD;
-    const budget = Math.floor((fee * st.feePct) / 100) + st.fixedDailyUsd * USD;
+    const w = st.windowMinutes * 60000;
+    const fee = feeHours[0] * USD;
+    const budget = Math.floor((fee * st.feePct) / 100) + st.fixedUsd * USD;
+    const earned2 = Math.floor(((feeHours[0] + feeHours[1]) * USD * st.feePct) / 100) + 2 * st.fixedUsd * USD;
+    const droppedIn = (ms) => drops.recent.filter((x) => x.at >= Date.now() - ms).reduce((a, x) => a + x.amount, 0);
+    const available = Math.max(0, earned2 - droppedIn(2 * w));
     const z = st.sizesUsd;
-    const typ = Math.min(Math.max(budget / USD / st.dropsPerDay, z[0]), z[Math.max(0, z.length - 3)]);
-    const perDay = budget / USD / typ;
-    const dropped = drops.recent.reduce((a, x) => a + x.amount, 0);
-    const avg = perDay >= 1 ? (st.openHoursPerDay * 60) / perDay : null;
-    return { ...drops, feeIncome24h: fee, budgetMinor: budget, droppedToday: dropped, budgetLeft: Math.max(0, budget - dropped), typicalUsd: +typ.toFixed(2), dropsPerDay: Math.floor(perDay), averageMinutes: avg && Math.round(avg), nextAt: avg ? Date.now() + 0.6 * avg * 60000 : null };
+    const typ = Math.min(Math.max(available / USD / st.dropsPerWindow, z[0]), z[Math.max(0, z.length - 3)]);
+    const count = available / USD / typ;
+    const avg = count >= 1 ? st.windowMinutes / count : null;
+    return { ...drops, windowMinutes: st.windowMinutes, feeIncome: fee, budgetMinor: budget, available, droppedWindow: droppedIn(w), dropped24h: droppedIn(86400000), typicalUsd: +typ.toFixed(2), dropsPerWindow: Math.floor(count), averageMinutes: avg && Math.max(1, Math.round(avg)), nextAt: avg ? Date.now() + 0.6 * avg * 60000 : null };
   }
   const ok = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   const realFetch = window.fetch.bind(window);

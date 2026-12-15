@@ -136,3 +136,57 @@ test('a player who skips two rounds in a row loses the seat, with a cooldown', (
   table.sit(b, 1);
   assert.equal(table.seatOf(b.id), 1);
 });
+
+test('VIP seat: anyone sits while free; a VIP claims it between rounds; a VIP cannot be bumped', () => {
+  const db = openDb(':memory:');
+  const ledger = new Ledger(db);
+  const auth = new Auth(db, ledger);
+  const cfg = { ...config, autoDeal: false, bettingSeconds: 999, decisionSeconds: 999, resultSeconds: 999, currency: 'PLAY', vipSeats: [3], minBet: 1, maxBet: 500 };
+  const table = new Table({ db, ledger, config: cfg });
+  const [a, b, c, d] = ['Anna', 'Ben', 'Cleo', 'Dan'].map((n) => auth.register(n, 'password').user);
+  const said = [];
+  table.onVip = (t) => said.push(t);
+  table.sit(a, 3); // not a VIP, but the seat is free
+  table.setBet(a.id, 500);
+  assert.throws(() => table.claimVip(b, 3), /Only VIP/);
+  // a VIP without a seat: Anna moves to a free seat and keeps her bet
+  assert.equal(table.claimVip({ ...b, vip: true }, 3), 'moved');
+  assert.equal(table.seats[3].userId, b.id);
+  const annaSeat = table.seatOf(a.id);
+  assert.notEqual(annaSeat, 3);
+  assert.equal(table.seats[annaSeat].bet, 500);
+  assert.equal(said.length, 1);
+  // another VIP can't bump a VIP
+  assert.throws(() => table.claimVip({ ...c, vip: true }, 3), /can't be bumped/);
+  // not mid-round
+  table.leave(b.id);
+  table.sit(c, 3);
+  table.closeBetting();
+  assert.throws(() => table.claimVip({ ...d, vip: true }, 3), /between rounds/);
+  table.voidRound();
+  table.startBetting();
+  // a seated VIP swaps seats with the occupant
+  table.sit({ ...d, vip: true }, 5);
+  assert.equal(table.claimVip({ ...d, vip: true }, 3), 'swapped');
+  assert.equal(table.seats[3].userId, d.id);
+  assert.equal(table.seats[5].userId, c.id);
+});
+
+test('VIP claim waits when the table is full, and happens when a seat frees up', () => {
+  const db = openDb(':memory:');
+  const ledger = new Ledger(db);
+  const auth = new Auth(db, ledger);
+  const cfg = { ...config, autoDeal: false, bettingSeconds: 999, decisionSeconds: 999, resultSeconds: 999, currency: 'PLAY', vipSeats: [3], minBet: 1, maxBet: 500 };
+  const table = new Table({ db, ledger, config: cfg });
+  const us = ['pl0', 'pl1', 'pl2', 'pl3', 'pl4', 'pl5', 'pl6', 'bigvip'].map((n) => auth.register(n, 'password').user);
+  for (let i = 0; i < 7; i++) table.sit(us[i], i);
+  const vip = { ...us[7], vip: true };
+  assert.equal(table.claimVip(vip, 3), 'waiting');
+  assert.equal(table.snapshot().vipClaims[0].userId, vip.id);
+  assert.throws(() => table.claimVip({ ...us[0], vip: true }, 3), /already waiting/);
+  table.leave(us[5].id); // a seat frees during betting: p3 moves there, the VIP sits in the middle
+  assert.equal(table.seats[3].userId, vip.id);
+  assert.equal(table.seats[5].userId, us[3].id);
+  assert.equal(table.snapshot().vipClaims.length, 0);
+  assert.equal(table.snapshot().seats[3].vip, true);
+});
