@@ -153,6 +153,14 @@ function walletOf(u) {
   };
 }
 const byName = new Map(); // lower-case username -> { user, password }
+// Preview only: a ready-made admin account holding 2% of the supply (a VIP), with $100 to play with,
+// so the VIP seat claim can be tried right away. The bot mika (0.88%, under the VIP line) sits in the VIP seat.
+{
+  const adm = newUser('admin', false, { username: 'admin', tier: 'Diamond', share: 2, funding_wallet: fakeAddress(), avatar: '👑', created_at: Date.now() });
+  byName.set('admin', { user: adm, password: 'admin123' });
+  ledger.credit(adm.id, 'USDC', 100e6);
+  adm.deposits = [{ signature: null, asset: 'USDC', amount_in: 100e6, credited: 100e6, status: 'credited', created_at: Date.now() }];
+}
 const realFetch = window.fetch.bind(window);
 const reply = (status, body) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }));
 function profileOf(u, own) {

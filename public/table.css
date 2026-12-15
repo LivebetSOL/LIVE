@@ -581,3 +581,4 @@ table.hist-t a { color: var(--cyan); }
 #cashBody .amt .pre { color: #fff; font-size: 22px; }
 #cashBody .amt select { background: rgba(10, 16, 40, .9); color: #fff; border: 1px solid var(--glass-border); border-radius: 8px; font: 700 14px var(--display); padding: 6px 8px; }
 #cashBody .dep-addr + .swapnote { margin-top: 12px; }
+#demoAdmin { width: 100%; margin-top: 10px; border-color: #ffd166; color: #ffe7a6; }

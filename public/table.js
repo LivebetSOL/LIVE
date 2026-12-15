@@ -58,6 +58,7 @@
     if (c.demo) {
       $('dealerBtn').classList.remove('hidden');
       $('adminBtn').classList.remove('hidden');
+      $('demoAdmin').classList.remove('hidden');
     }
     tryResume();
   });
@@ -205,6 +206,8 @@
   }
   $('acctForm').onsubmit = (e) => { e.preventDefault(); account('login'); };
   $('acctRegister').onclick = () => account('register');
+  // preview only: the ready-made admin account (2% of the supply)
+  $('demoAdmin').onclick = () => { $('acctUser').value = 'admin'; $('acctPass').value = 'admin123'; account('login'); };
 
   $('loginGuest').onclick = () => {
     socket.emit('guest', { name: $('acctUser').value }, (r) => {
