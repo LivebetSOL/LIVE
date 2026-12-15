@@ -1,0 +1,63 @@
+// Preview only: answers the admin page's API calls with simulated wallet numbers, so the limit
+// settings and the risk estimate can be tried without a server. Nothing here touches a chain.
+(function () {
+  const SOL = 1e9;
+  const now = Date.now();
+  const H = 3600e3;
+  const sig = (n) => Array.from({ length: 88 }, (_, i) => '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'[(i * 7 + n * 13) % 58]).join('');
+  const house = '7Fa66moxve3YpyoEbRy8dpwYs69NvVwqzktFYp8sfoQw';
+  let settings = { maxBetPct: 2.5, floorUsd: 0.1, ceilingUsd: 100, exposurePct: 10, inflowBoostHours: 0, solUsdFallback: 150, players: 3, betShare: 0.6, roundsPerHour: 50, hoursPerDay: 8 };
+  const price = 200;
+  const houseBalance = 2.43 * SOL; // 1 SOL ($200) of it is house money, the rest is owed to players
+  const sweeps = [
+    { created_at: now - 1 * H, lamports: 0.06 * SOL, status: 'confirmed', signature: sig(1) },
+    { created_at: now - 4 * H, lamports: 0.11 * SOL, status: 'confirmed', signature: sig(2) },
+    { created_at: now - 9 * H, lamports: 0.08 * SOL, status: 'confirmed', signature: sig(3) },
+  ];
+  const withdrawals = [
+    { id: 3, name: 'solwhale', lamports: 1.2 * SOL, status: 'review', signature: null, note: null, created_at: now - 0.2 * H },
+    { id: 2, name: 'mika', lamports: 0.15 * SOL, status: 'confirmed', signature: sig(4), note: null, created_at: now - 2 * H },
+    { id: 1, name: 'degen_42', lamports: 0.05 * SOL, status: 'confirmed', signature: sig(5), note: null, created_at: now - 5 * H },
+  ];
+  const deposits = [
+    { name: 'solwhale', wallet: 'So1wha1eWa11et11111111111111111111111111111', lamports: 1.5 * SOL, status: 'credited', signature: sig(6), created_at: now - 1.5 * H },
+    { name: 'mika', wallet: 'MikaWa11et1111111111111111111111111111111111', lamports: 0.3 * SOL, status: 'credited', signature: sig(7), created_at: now - 3 * H },
+    { name: null, wallet: 'Unkn0wnWa11et111111111111111111111111111111', lamports: 0.02 * SOL, status: 'unmatched', signature: sig(8), created_at: now - 6 * H },
+  ];
+  const playerBalances = 0.22 * SOL;
+  const owed = () => playerBalances + withdrawals.filter((w) => ['review', 'queued', 'sent'].includes(w.status)).reduce((a, w) => a + w.lamports, 0);
+  const inflow = () => Math.floor(sweeps.filter((x) => x.status === 'confirmed' && x.created_at > now - 24 * H).reduce((a, x) => a + x.lamports, 0) / 24);
+
+  function limits() {
+    const usd = (x) => Math.round((x / price) * SOL);
+    const bankroll = houseBalance - owed() - 0.01 * SOL;
+    const effective = Math.max(0, bankroll + Math.round(settings.inflowBoostHours * inflow()));
+    let max = Math.max(usd(settings.floorUsd), Math.floor((effective * settings.maxBetPct) / 100));
+    if (settings.ceilingUsd > 0) max = Math.min(max, usd(settings.ceilingUsd));
+    max = Math.floor(max / 1e6) * 1e6 || 1e6;
+    return { min: Math.min(0.01 * SOL, max), max, exposureCap: Math.floor((effective * settings.exposurePct) / 100), bankroll, effective };
+  }
+
+  const ok = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (!u.includes('/api/admin/')) return realFetch(url, opts);
+    const body = opts.body ? JSON.parse(opts.body) : {};
+    if (u.endsWith('/api/admin/overview')) {
+      return ok({ house: { network: 'devnet', house, balance: houseBalance, liabilities: playerBalances, pendingWithdrawals: owed() - playerBalances }, withdrawals, deposits });
+    }
+    if (u.endsWith('/api/admin/bankroll')) {
+      if (opts.method === 'POST') for (const k of Object.keys(settings)) if (k in body && Number.isFinite(+body[k])) settings[k] = +body[k];
+      return ok({ settings, houseBalance, owed: owed(), inflowPerHour: inflow(), solUsd: price, priceLive: true, limits: limits(), error: null, sweeps, sweeper: 'CreatorWa11etDemo111111111111111111111111111' });
+    }
+    const m = u.match(/withdrawals\/(\d+)\/(approve|reject)$/);
+    if (m) {
+      const w = withdrawals.find((x) => x.id === +m[1]);
+      if (w && w.status === 'review') w.status = m[2] === 'approve' ? 'confirmed' : 'rejected';
+      return ok({ ok: true });
+    }
+    return ok({ ok: true });
+  };
+  sessionStorage.setItem('adm', 'demo');
+})();

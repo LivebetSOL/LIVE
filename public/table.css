@@ -450,3 +450,6 @@ table.hist-t a { color: var(--cyan); }
   background: rgba(20, 6, 30, .8); border: 1px solid rgba(255, 63, 209, .4); border-radius: 999px; padding: 1px 7px; pointer-events: none; }
 .bb-count:empty { display: none; }
 @media (max-width: 760px) { .bb-count { display: none; } .bb { padding: 3px 7px; } }
+
+#dealerPanel.wide { width: min(1100px, 100vw); }
+@media (max-width: 420px) { #brandName, .net-badge { display: none; } .pill { padding: 7px 9px; } }

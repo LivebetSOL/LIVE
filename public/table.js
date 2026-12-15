@@ -49,6 +49,7 @@
     $('guestBox').style.display = c.allowGuests && !c.gateEnabled ? '' : 'none';
     if (c.demo) {
       $('dealerBtn').classList.remove('hidden');
+      $('adminBtn').classList.remove('hidden');
     }
     tryResume();
   });
@@ -60,11 +61,17 @@
   $('soundBtn').onclick = () => { sfx.toggle(); paintSound(); sfx.click(); };
   document.addEventListener('pointerdown', () => sfx.unlock(), { once: true });
 
-  $('dealerBtn').onclick = () => {
+  // Preview build: the dealer console and a demo admin page open in a side panel.
+  const openPanel = (page) => {
     const p = $('dealerPanel');
-    if (!$('dealerFrame').src) $('dealerFrame').src = 'dealer.html';
-    p.classList.toggle('hidden');
+    const f = $('dealerFrame');
+    const same = f.dataset.page === page;
+    if (!same) { f.src = page; f.dataset.page = page; }
+    p.classList.toggle('wide', page === 'admin.html');
+    p.classList.toggle('hidden', same && !p.classList.contains('hidden'));
   };
+  $('dealerBtn').onclick = () => openPanel('dealer.html');
+  $('adminBtn').onclick = () => openPanel('admin.html');
   $('dealerClose').onclick = () => $('dealerPanel').classList.add('hidden');
 
   let cardCount = 0;
