@@ -1,0 +1,9 @@
+# Caddy gets HTTPS certificates automatically. Replace the domains.
+play.example.com {
+	reverse_proxy 127.0.0.1:3000
+}
+
+stream.example.com {
+	# MediaMTX WebRTC (WHIP in from OBS, WHEP out to players)
+	reverse_proxy 127.0.0.1:8889
+}

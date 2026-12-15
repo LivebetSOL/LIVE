@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Live Blackjack</title>
+  <link rel="stylesheet" href="/table.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Live stream (or placeholder) fills the background -->
+    <div id="stage">
+      <video id="stream" autoplay playsinline muted></video>
+      <div id="placeholder">
+        <div class="ph-lamp"></div>
+        <div class="ph-dealer"></div>
+        <div class="ph-text">
+          <div class="ph-title">Studio warming up</div>
+          <div class="ph-sub">The live video appears here once the camera is online. The game runs normally.</div>
+        </div>
+      </div>
+      <button id="unmute" class="hidden" title="Turn sound on">🔇 Tap for sound</button>
+    </div>
+
+    <!-- Top bar -->
+    <header id="topbar">
+      <div class="brand"><span class="brand-mark">♠</span><span id="brandName">LIVEBET</span><span class="table-name" id="tableName"></span></div>
+      <div class="top-right">
+        <button id="walletBtn" class="pill">Connect Phantom</button>
+        <button id="chatToggle" class="pill">Chat</button>
+      </div>
+    </header>
+
+    <!-- Status panel: phase + countdown -->
+    <div id="status">
+      <div class="lights"><i data-l="betting"></i><i data-l="dealing"></i><i data-l="closed"></i></div>
+      <div id="phaseLabel">CONNECTING</div>
+      <svg id="ring" viewBox="0 0 44 44"><circle cx="22" cy="22" r="19" class="ring-bg"/><circle cx="22" cy="22" r="19" class="ring-fg" id="ringFg"/></svg>
+      <div id="ringText"></div>
+    </div>
+
+    <!-- Results history: dealer totals -->
+    <div id="history" title="Recent dealer results"></div>
+
+    <!-- The felt -->
+    <div id="tableWrap">
+      <svg id="felt" viewBox="0 0 1000 420" preserveAspectRatio="none">
+        <defs>
+          <radialGradient id="feltGrad" cx="50%" cy="0%" r="100%">
+            <stop offset="0%" stop-color="#1f6f68"/>
+            <stop offset="70%" stop-color="#0f4a48"/>
+            <stop offset="100%" stop-color="#0a3433"/>
+          </radialGradient>
+          <path id="arcText1" d="M 230 150 Q 500 260 770 150" />
+        </defs>
+        <path d="M 10 0 L 990 0 Q 990 420 500 418 Q 10 420 10 0 Z" fill="url(#feltGrad)" stroke="#c9a45c" stroke-width="6"/>
+        <path d="M 30 0 L 970 0 Q 970 395 500 395 Q 30 395 30 0 Z" fill="none" stroke="rgba(201,164,92,.35)" stroke-width="1.5"/>
+        <text class="felt-text big"><textPath href="#arcText1" startOffset="50%" text-anchor="middle">BLACKJACK PAYS 3 TO 2</textPath></text>
+        <text class="felt-text" x="500" y="142" text-anchor="middle">DEALER STANDS ON ALL 17s</text>
+      </svg>
+      <div id="dealerArea">
+        <div class="cards" id="dealerCards"></div>
+        <div class="value-badge hidden" id="dealerValue"></div>
+      </div>
+      <div id="seats"></div>
+      <div id="tableMessage"></div>
+    </div>
+
+    <!-- Decision bar, shown on your turn -->
+    <div id="decision" class="hidden">
+      <button data-act="double" class="dec dbl"><span>2×</span>Double</button>
+      <button data-act="hit" class="dec hit"><span>+</span>Hit</button>
+      <button data-act="stand" class="dec stand"><span>✋</span>Stand</button>
+      <button data-act="split" class="dec split"><span>⇹</span>Split</button>
+      <div id="decTimer"></div>
+    </div>
+
+    <!-- Bottom bar -->
+    <footer id="bottombar">
+      <div class="stats">
+        <div class="stat"><label>Balance</label><b id="balance">–</b></div>
+        <div class="stat"><label>Total bet</label><b id="totalBet">0</b></div>
+        <div class="stat"><label>Round</label><b id="roundNo">–</b></div>
+      </div>
+      <div id="betControls">
+        <button id="undoBtn" class="ctl">↶ Undo</button>
+        <div id="chipTray"></div>
+        <button id="repeatBtn" class="ctl">⟳ Repeat</button>
+        <button id="doubleBetBtn" class="ctl">2× Bet</button>
+      </div>
+      <div class="seat-ctl">
+        <button id="leaveBtn" class="ctl hidden">Leave seat</button>
+      </div>
+    </footer>
+
+    <!-- Chat -->
+    <aside id="chat" class="open">
+      <div class="chat-head">Table chat <button id="chatClose" title="Close">×</button></div>
+      <div id="chatLog"></div>
+      <form id="chatForm" autocomplete="off">
+        <input id="chatInput" maxlength="200" placeholder="Say something nice…" />
+        <button>Send</button>
+      </form>
+    </aside>
+
+    <div id="toast"></div>
+
+    <!-- Sign-in -->
+    <div id="login" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-brand"><span class="brand-mark">♠</span> <span id="loginBrand">LIVEBET</span> Live Blackjack</div>
+        <p id="gateNote" class="muted"></p>
+        <button id="loginPhantom" class="btn gold">Connect Phantom wallet</button>
+        <div id="guestBox">
+          <div class="or">or play with free chips</div>
+          <input id="guestName" maxlength="16" placeholder="Nickname" />
+          <button id="loginGuest" class="btn">Play as guest</button>
+        </div>
+        <p class="muted small" id="loginErr"></p>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/shared.js"></script>
+  <script src="/table.js"></script>
+</body>
+</html>

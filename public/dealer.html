@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dealer console</title>
+  <link rel="stylesheet" href="/table.css" />
+  <link rel="stylesheet" href="/dealer.css" />
+</head>
+<body class="dealer">
+  <div id="pinScreen" class="modal">
+    <form class="modal-card" id="pinForm">
+      <div class="modal-brand"><span class="brand-mark">♠</span> Dealer console</div>
+      <input id="pin" type="password" inputmode="numeric" placeholder="Dealer PIN" autocomplete="off" />
+      <button class="btn gold">Open console</button>
+      <p class="muted small" id="pinErr"></p>
+    </form>
+  </div>
+
+  <div id="console" class="hidden">
+    <header class="d-head">
+      <div><span class="brand-mark">♠</span> <b id="dBrand">Dealer</b> <span class="muted" id="dTable"></span></div>
+      <div class="d-phase"><span id="dPhase">–</span> <span id="dTimer"></span> <span class="muted">Round <b id="dRound">–</b></span></div>
+      <div class="d-tools">
+        <label class="switch"><input type="checkbox" id="autoDeal" /> Auto-deal (demo)</label>
+      </div>
+    </header>
+
+    <main class="d-main">
+      <section class="d-left">
+        <div id="nextCard" class="next idle">Waiting</div>
+        <div id="lastCard" class="muted small"></div>
+        <div id="picker"></div>
+        <div class="d-actions">
+          <button id="closeBets" class="ctl">Close bets now</button>
+          <button id="undoCard" class="ctl">↶ Undo last card</button>
+          <button id="voidRound" class="ctl danger">Void round (refund all)</button>
+        </div>
+        <p class="muted small">Keyboard: rank (A 2–9 T J Q K) then suit (S H D C). Camera recognition will plug in here later and only fill this picker; the dealer still confirms every card.</p>
+      </section>
+
+      <section class="d-mid">
+        <h3>Dealer <span id="dDealerVal" class="value-badge"></span></h3>
+        <div class="cards" id="dDealerCards"></div>
+        <h3>Seats</h3>
+        <div id="dSeats"></div>
+        <h3>Recent results</h3>
+        <div id="dHistory"></div>
+      </section>
+
+      <section class="d-right">
+        <h3>Chat (moderation)</h3>
+        <div id="dChat"></div>
+        <form id="dChatForm" autocomplete="off"><input id="dChatInput" maxlength="200" placeholder="Message as dealer" /><button>Send</button></form>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast"></div>
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/shared.js"></script>
+  <script src="/dealer.js"></script>
+</body>
+</html>

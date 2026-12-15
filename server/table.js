@@ -1,0 +1,457 @@
+// Server-authoritative table state machine.
+//
+// IDLE -> BETTING -> DEALING -> PLAYING -> DEALER -> RESULT -> BETTING ...
+//
+// Cards only ever enter through dealCard(). Today that is the dealer tapping a card on the console
+// (or the demo auto-dealer). Later an overhead-camera recogniser can propose a card; the dealer confirms
+// it on the console and the same dealCard() is called with source 'camera'.
+import {
+  isCard, handValue, isBlackjack, isBust, dealerShouldDraw, newHand,
+  canDouble, canSplit, canHit, settleHand, makeShoe,
+} from './engine.js';
+import { InsufficientFunds } from './ledger.js';
+import { toMinor } from './currencies.js';
+
+export const SEAT_COUNT = 7;
+
+export class Table {
+  constructor({ db, ledger, config, onChange = () => {}, onEvent = () => {} }) {
+    this.db = db;
+    this.ledger = ledger;
+    this.cfg = config;
+    this.currency = config.currency;
+    this.onChange = onChange; // called after every state change
+    this.onEvent = onEvent; // (userId|null, event) for toasts, balance pushes
+
+    this.phase = 'IDLE';
+    this.seats = Array(SEAT_COUNT).fill(null);
+    this.dealer = { cards: [] };
+    this.roundId = null;
+    this.timer = null; // { kind, endsAt }
+    this._timeout = null;
+    this.turn = null; // { seat, hand }
+    this.pending = null; // where the next card goes: { seat, hand } or { dealer: true }
+    this.dealQueue = [];
+    this.dealtStack = []; // targets dealt during the initial deal (for undo)
+    this.history = []; // last dealer results
+    this.message = '';
+    this.autoDeal = config.autoDeal;
+    this.shoe = makeShoe(6);
+    this._autoTimeout = null;
+  }
+
+  // ---------- helpers ----------
+  minor(major) {
+    return toMinor(this.currency, major);
+  }
+
+  seatOf(userId) {
+    return this.seats.findIndex((s) => s && s.userId === userId);
+  }
+
+  activeSeats() {
+    return this.seats.map((s, i) => ({ s, i })).filter(({ s }) => s && s.hands.length > 0);
+  }
+
+  _setTimer(kind, seconds, fn) {
+    clearTimeout(this._timeout);
+    this.timer = { kind, endsAt: Date.now() + seconds * 1000, seconds };
+    this._timeout = setTimeout(() => {
+      this.timer = null;
+      fn();
+    }, seconds * 1000);
+    this._timeout.unref?.(); // the HTTP server keeps the process alive, timers should not
+  }
+
+  _clearTimer() {
+    clearTimeout(this._timeout);
+    this.timer = null;
+  }
+
+  _changed() {
+    this.onChange();
+  }
+
+  _balanceEvent(userId) {
+    this.onEvent(userId, { type: 'balance', balance: this.ledger.balance(userId, this.currency) });
+  }
+
+  // ---------- seating ----------
+  sit(user, seatIdx) {
+    if (!(seatIdx >= 0 && seatIdx < SEAT_COUNT)) throw new Error('No such seat.');
+    if (this.seats[seatIdx]) throw new Error('That seat is taken.');
+    if (this.seatOf(user.id) !== -1) throw new Error('You already have a seat.');
+    this.seats[seatIdx] = { userId: user.id, name: user.name, bet: 0, lastBet: 0, hands: [], leaving: false };
+    if (this.phase === 'IDLE') this.startBetting();
+    this._changed();
+  }
+
+  leave(userId) {
+    const i = this.seatOf(userId);
+    if (i === -1) return;
+    const seat = this.seats[i];
+    if (this.phase === 'BETTING' && seat.bet > 0) {
+      this.ledger.credit(userId, this.currency, seat.bet, 'bet-cancel', this.roundId);
+      this._balanceEvent(userId);
+    }
+    if (seat.hands.length > 0 && ['DEALING', 'PLAYING', 'DEALER'].includes(this.phase)) {
+      // Mid-round: hands stay and get settled; remaining decisions auto-stand.
+      seat.leaving = true;
+      for (const h of seat.hands) if (h.cards.length >= 2) h.done = true;
+      if (this.turn && this.turn.seat === i && !this.pending) this._nextTurn();
+    } else {
+      this.seats[i] = null;
+    }
+    this._changed();
+  }
+
+  // ---------- betting ----------
+  startBetting() {
+    this._clearTimer();
+    for (let i = 0; i < SEAT_COUNT; i++) {
+      const s = this.seats[i];
+      if (!s) continue;
+      if (s.leaving) {
+        this.seats[i] = null;
+        continue;
+      }
+      s.hands = [];
+      s.bet = 0;
+    }
+    if (!this.seats.some(Boolean)) {
+      this.phase = 'IDLE';
+      this.roundId = null;
+      this.message = 'Waiting for players';
+      this._changed();
+      return;
+    }
+    this.dealer = { cards: [] };
+    this.turn = null;
+    this.pending = null;
+    this.message = 'Place your bets';
+    const r = this.db.prepare("INSERT INTO rounds (started_at, status) VALUES (?, 'betting')").run(Date.now());
+    this.roundId = Number(r.lastInsertRowid);
+    this.phase = 'BETTING';
+    this._setTimer('betting', this.cfg.bettingSeconds, () => this.closeBetting());
+    this._changed();
+  }
+
+  /** Set this seat's total bet (minor units). The ledger is debited or refunded by the difference. */
+  setBet(userId, amount) {
+    if (this.phase !== 'BETTING') throw new Error('Betting is closed.');
+    const i = this.seatOf(userId);
+    if (i === -1) throw new Error('Take a seat first.');
+    if (!Number.isInteger(amount) || amount < 0) throw new Error('Bad amount.');
+    if (amount > 0 && amount < this.minor(this.cfg.minBet)) throw new Error(`Minimum bet is ${this.cfg.minBet}.`);
+    if (amount > this.minor(this.cfg.maxBet)) throw new Error(`Maximum bet is ${this.cfg.maxBet}.`);
+    const seat = this.seats[i];
+    const delta = amount - seat.bet;
+    try {
+      if (delta > 0) this.ledger.debit(userId, this.currency, delta, 'bet', this.roundId);
+      if (delta < 0) this.ledger.credit(userId, this.currency, -delta, 'bet-cancel', this.roundId);
+    } catch (e) {
+      if (e instanceof InsufficientFunds) throw new Error('Not enough balance.');
+      throw e;
+    }
+    seat.bet = amount;
+    this._balanceEvent(userId);
+    this._changed();
+  }
+
+  closeBetting() {
+    if (this.phase !== 'BETTING') return;
+    this._clearTimer();
+    let any = false;
+    for (const s of this.seats) {
+      if (!s) continue;
+      if (s.bet > 0) {
+        s.hands = [newHand(s.bet)];
+        s.lastBet = s.bet;
+        any = true;
+      }
+      s.bet = 0;
+    }
+    if (!any) {
+      this.db.prepare("UPDATE rounds SET status = 'empty', ended_at = ? WHERE id = ?").run(Date.now(), this.roundId);
+      this.startBetting();
+      return;
+    }
+    this.db.prepare("UPDATE rounds SET status = 'dealing' WHERE id = ?").run(this.roundId);
+    this.phase = 'DEALING';
+    this.message = 'Bets closed. Dealing';
+    const order = this.activeSeats().map(({ i }) => ({ seat: i, hand: 0 }));
+    this.dealQueue = [...order, { dealer: true }, ...order];
+    this.dealtStack = [];
+    this._requestNext();
+  }
+
+  // ---------- cards ----------
+  _request(target) {
+    this.pending = target;
+    this._changed();
+    this._scheduleAuto();
+  }
+
+  _requestNext() {
+    const t = this.dealQueue.shift();
+    if (t) this._request(t);
+    else this._afterInitialDeal();
+  }
+
+  _scheduleAuto() {
+    clearTimeout(this._autoTimeout);
+    if (!this.autoDeal || !this.pending) return;
+    this._autoTimeout = setTimeout(() => {
+      if (!this.pending || !this.autoDeal) return;
+      if (this.shoe.length < 60) this.shoe = makeShoe(6);
+      this.dealCard(this.shoe.pop(), 'auto');
+    }, this.cfg.autoDealDelayMs);
+  }
+
+  setAutoDeal(on) {
+    this.autoDeal = !!on;
+    this._scheduleAuto();
+    this._changed();
+  }
+
+  /** The single entry point for cards. source: 'manual' | 'camera' | 'auto'. */
+  dealCard(card, source = 'manual') {
+    if (!isCard(card)) throw new Error('Not a card: ' + card);
+    if (!this.pending) throw new Error('No card is expected right now.');
+    const t = this.pending;
+    this.pending = null;
+    clearTimeout(this._autoTimeout);
+
+    if (t.dealer) {
+      this.dealer.cards.push(card);
+    } else {
+      this.seats[t.seat].hands[t.hand].cards.push(card);
+    }
+    this.lastCard = { card, source, at: Date.now() };
+
+    if (this.phase === 'DEALING') {
+      this.dealtStack.push(t);
+      this._requestNext();
+    } else if (this.phase === 'PLAYING') {
+      this._afterPlayerCard(t);
+    } else if (this.phase === 'DEALER') {
+      this._dealerStep();
+    }
+    this._changed();
+  }
+
+  /** Dealer mis-tap during the initial deal: take the last card back. */
+  undoLastCard() {
+    if (this.phase !== 'DEALING' || this.dealtStack.length === 0) throw new Error('Undo only works during the initial deal. Use Void round instead.');
+    const t = this.dealtStack.pop();
+    if (this.pending) this.dealQueue.unshift(this.pending);
+    if (t.dealer) this.dealer.cards.pop();
+    else this.seats[t.seat].hands[t.hand].cards.pop();
+    this._request(t);
+  }
+
+  _afterInitialDeal() {
+    this.phase = 'PLAYING';
+    for (const { s } of this.activeSeats()) {
+      const h = s.hands[0];
+      if (isBlackjack(h)) h.done = true;
+      if (s.leaving) h.done = true;
+    }
+    this.turn = null;
+    this._nextTurn();
+  }
+
+  // ---------- player decisions ----------
+  _nextTurn() {
+    this._clearTimer();
+    for (let i = 0; i < SEAT_COUNT; i++) {
+      const s = this.seats[i];
+      if (!s) continue;
+      for (let h = 0; h < s.hands.length; h++) {
+        const hand = s.hands[h];
+        if (hand.done) continue;
+        this.turn = { seat: i, hand: h };
+        if (hand.cards.length < 2) {
+          // Second card of a split hand.
+          this.message = `${s.name}: split hand ${h + 1}`;
+          this._request({ seat: i, hand: h });
+          return;
+        }
+        this.message = `${s.name} to act`;
+        this._setTimer('decision', this.cfg.decisionSeconds, () => this._autoStand());
+        this._changed();
+        return;
+      }
+    }
+    this.turn = null;
+    this._startDealer();
+  }
+
+  _autoStand() {
+    if (this.phase !== 'PLAYING' || !this.turn || this.pending) return;
+    const { seat, hand } = this.turn;
+    this.seats[seat].hands[hand].done = true;
+    this.onEvent(this.seats[seat].userId, { type: 'toast', text: 'Time ran out, you stand.' });
+    this._nextTurn();
+  }
+
+  _afterPlayerCard(t) {
+    const hand = this.seats[t.seat].hands[t.hand];
+    const total = handValue(hand.cards).total;
+    const splitAces = hand.fromSplit && hand.cards[0].startsWith('A');
+    if (hand.doubled || total >= 21 || (splitAces && hand.cards.length >= 2) || this.seats[t.seat].leaving) {
+      hand.done = true;
+      this._nextTurn();
+    } else {
+      this._setTimer('decision', this.cfg.decisionSeconds, () => this._autoStand());
+    }
+  }
+
+  availableActions(userId) {
+    if (this.phase !== 'PLAYING' || !this.turn || this.pending) return [];
+    const seat = this.seats[this.turn.seat];
+    if (!seat || seat.userId !== userId) return [];
+    const hand = seat.hands[this.turn.hand];
+    const bal = this.ledger.balance(userId, this.currency);
+    const acts = ['stand'];
+    if (canHit(hand)) acts.push('hit');
+    if (canDouble(hand) && bal >= hand.bet) acts.push('double');
+    if (canSplit(seat, hand) && bal >= hand.bet) acts.push('split');
+    return acts;
+  }
+
+  action(userId, act) {
+    if (!this.availableActions(userId).includes(act)) throw new Error('You cannot do that now.');
+    const { seat: si, hand: hi } = this.turn;
+    const seat = this.seats[si];
+    const hand = seat.hands[hi];
+    this._clearTimer();
+    switch (act) {
+      case 'stand':
+        hand.done = true;
+        this._nextTurn();
+        break;
+      case 'hit':
+        this._request({ seat: si, hand: hi });
+        break;
+      case 'double':
+        this.ledger.debit(userId, this.currency, hand.bet, 'double', this.roundId);
+        hand.bet *= 2;
+        hand.doubled = true;
+        this._balanceEvent(userId);
+        this._request({ seat: si, hand: hi });
+        break;
+      case 'split': {
+        this.ledger.debit(userId, this.currency, hand.bet, 'split', this.roundId);
+        const [a, b] = hand.cards;
+        seat.hands = [newHand(hand.bet, [a], true), newHand(hand.bet, [b], true)];
+        this._balanceEvent(userId);
+        this._nextTurn();
+        break;
+      }
+    }
+    this._changed();
+  }
+
+  // ---------- dealer ----------
+  _startDealer() {
+    this.phase = 'DEALER';
+    this.message = 'Dealer plays';
+    const live = this.activeSeats().flatMap(({ s }) => s.hands).filter((h) => !isBust(h.cards));
+    if (live.length === 0) return this._settle(); // everyone bust: dealer does not draw
+    this._request({ dealer: true }); // dealer's second card
+  }
+
+  _dealerStep() {
+    const live = this.activeSeats().flatMap(({ s }) => s.hands).filter((h) => !isBust(h.cards));
+    const onlyBlackjacks = live.every((h) => isBlackjack(h));
+    if (onlyBlackjacks || !dealerShouldDraw(this.dealer.cards)) return this._settle();
+    this._request({ dealer: true });
+  }
+
+  // ---------- settlement ----------
+  _settle() {
+    this._clearTimer();
+    this.pending = null;
+    this.turn = null;
+    const detail = [];
+    for (const { s, i } of this.activeSeats()) {
+      let paid = 0;
+      for (const h of s.hands) {
+        const { result, payout } = settleHand(h, this.dealer.cards);
+        h.result = result;
+        h.payout = payout;
+        h.done = true;
+        paid += payout;
+      }
+      if (paid > 0) this.ledger.credit(s.userId, this.currency, paid, 'payout', this.roundId);
+      const staked = s.hands.reduce((a, h) => a + h.bet, 0);
+      this.onEvent(s.userId, { type: 'result', net: paid - staked, hands: s.hands.map((h) => h.result) });
+      this._balanceEvent(s.userId);
+      detail.push({ seat: i, userId: s.userId, hands: s.hands });
+    }
+    const dv = handValue(this.dealer.cards).total;
+    const dealerBJ = this.dealer.cards.length === 2 && dv === 21;
+    this.history.unshift({ roundId: this.roundId, total: dv, blackjack: dealerBJ, bust: dv > 21, cards: [...this.dealer.cards] });
+    this.history = this.history.slice(0, 20);
+    this.db
+      .prepare("UPDATE rounds SET status = 'settled', ended_at = ?, dealer_cards = ?, detail = ? WHERE id = ?")
+      .run(Date.now(), JSON.stringify(this.dealer.cards), JSON.stringify(detail), this.roundId);
+    this.phase = 'RESULT';
+    this.message = dealerBJ ? 'Dealer has blackjack' : dv > 21 ? `Dealer busts with ${dv}` : `Dealer has ${dv}`;
+    this._setTimer('result', this.cfg.resultSeconds, () => this.startBetting());
+    this._changed();
+  }
+
+  /** Cancel the round and return every stake. For dealer mistakes, stream failure, misdeals. */
+  voidRound(reason = 'Round cancelled by the dealer. All bets returned.') {
+    if (!this.roundId || this.phase === 'IDLE' || this.phase === 'RESULT') throw new Error('No round in progress to void.');
+    this._clearTimer();
+    clearTimeout(this._autoTimeout);
+    for (const s of this.seats) {
+      if (!s) continue;
+      const stake = s.bet + s.hands.reduce((a, h) => a + h.bet, 0);
+      if (stake > 0) {
+        this.ledger.credit(s.userId, this.currency, stake, 'void-refund', this.roundId);
+        this._balanceEvent(s.userId);
+        this.onEvent(s.userId, { type: 'toast', text: reason });
+      }
+      s.bet = 0;
+      s.hands = [];
+    }
+    this.db.prepare("UPDATE rounds SET status = 'void', ended_at = ? WHERE id = ?").run(Date.now(), this.roundId);
+    this.pending = null;
+    this.turn = null;
+    this.dealQueue = [];
+    this.phase = 'RESULT';
+    this.message = 'Round void, bets returned';
+    this._setTimer('result', 3, () => this.startBetting());
+    this._changed();
+  }
+
+  // ---------- views ----------
+  snapshot() {
+    return {
+      phase: this.phase,
+      roundId: this.roundId,
+      message: this.message,
+      timer: this.timer && { kind: this.timer.kind, endsAt: this.timer.endsAt, seconds: this.timer.seconds },
+      serverNow: Date.now(),
+      turn: this.turn,
+      pending: this.pending,
+      autoDeal: this.autoDeal,
+      dealer: { cards: this.dealer.cards, value: handValue(this.dealer.cards) },
+      seats: this.seats.map((s) =>
+        s && {
+          userId: s.userId,
+          name: s.name,
+          bet: s.bet,
+          lastBet: s.lastBet,
+          leaving: s.leaving,
+          hands: s.hands.map((h) => ({ ...h, value: handValue(h.cards), blackjack: isBlackjack(h) })),
+        }
+      ),
+      history: this.history,
+    };
+  }
+}

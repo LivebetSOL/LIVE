@@ -1,0 +1,15 @@
+[Unit]
+Description=Live blackjack game server
+After=network.target
+
+[Service]
+Type=simple
+User=casino
+WorkingDirectory=/opt/live-blackjack
+ExecStart=/usr/bin/node --no-warnings server/index.js
+Restart=always
+RestartSec=2
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=multi-user.target

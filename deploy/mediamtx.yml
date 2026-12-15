@@ -1,0 +1,28 @@
+# Minimal MediaMTX config: OBS publishes with WHIP, viewers watch with WHEP (sub-second latency).
+# OBS (30+): Settings > Stream > Service "WHIP", Server https://stream.example.com/table1/whip.
+# Check the MediaMTX README "Authentication" section for how to pass the publish credentials from OBS.
+webrtc: yes
+webrtcAddress: :8889
+webrtcAdditionalHosts: [stream.example.com]
+webrtcLocalUDPAddress: :8189
+rtmp: no
+hls: no
+srt: no
+rtsp: no
+
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: read
+        path: table1
+  - user: dealer
+    pass: CHANGE_ME
+    ips: []
+    permissions:
+      - action: publish
+        path: table1
+
+paths:
+  table1:

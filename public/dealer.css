@@ -1,0 +1,35 @@
+body.dealer { overflow: auto; background: #081011; }
+.d-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: #0b1617; position: sticky; top: 0; z-index: 3; flex-wrap: wrap; }
+.d-phase { font-weight: 700; letter-spacing: .06em; }
+#dTimer { color: var(--gold-2); margin-left: 6px; }
+.switch { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.d-main { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 300px; gap: 16px; padding: 16px; }
+@media (max-width: 1100px) { .d-main { grid-template-columns: 1fr; } }
+h3 { margin: 14px 0 8px; font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--gold-2); display: flex; gap: 8px; align-items: center; }
+.next { font-size: 26px; font-weight: 800; padding: 16px; border-radius: 12px; text-align: center; background: #12201f; border: 2px solid #ffffff1a; }
+.next.want { background: #2a2208; border-color: #f2c14e; color: #ffe08a; animation: pulse 1.2s infinite; }
+#lastCard { margin: 6px 0 10px; min-height: 1em; }
+#picker { display: grid; grid-template-columns: repeat(13, 1fr); gap: 5px; }
+.pick { aspect-ratio: 5/7; border-radius: 6px; border: 0; background: #fff; color: #16202a; font-weight: 800; font-size: clamp(12px, 1.4vw, 18px); display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
+.pick.red { color: #c3263b; }
+.pick:disabled { opacity: .3; }
+.pick.armed { outline: 3px solid var(--gold); }
+.pick:active:not(:disabled) { transform: scale(.94); }
+.d-actions { display: flex; gap: 8px; margin: 14px 0 6px; flex-wrap: wrap; }
+.ctl.danger { border-color: #ff626288; color: #ffb3b3; }
+.d-seat { display: grid; grid-template-columns: 70px 1fr auto; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 8px; background: #ffffff08; margin-bottom: 6px; }
+.d-seat.turn { outline: 2px solid var(--gold-2); }
+.d-seat.pending { outline: 2px dashed #f2c14e; }
+.d-seat .hands { display: flex; gap: 10px; flex-wrap: wrap; }
+.d-seat .hand { flex-direction: row; gap: 4px; }
+#dHistory { display: flex; gap: 4px; flex-wrap: wrap; }
+.d-right { display: flex; flex-direction: column; min-height: 400px; }
+#dChat { flex: 1; overflow-y: auto; background: #0006; border: 1px solid #ffffff14; border-radius: 8px; padding: 8px; max-height: 60vh; font-size: 13px; }
+#dChat .msg { display: flex; gap: 6px; align-items: baseline; }
+#dChat .msg span { flex: 1; }
+#dChat .mod { opacity: .5; background: none; border: 1px solid #ffffff22; border-radius: 4px; font-size: 11px; padding: 0 4px; }
+#dChat .mod:hover { opacity: 1; border-color: var(--lose); }
+#dChatForm { display: flex; gap: 6px; margin-top: 8px; }
+#dChatForm input { flex: 1; background: #0008; border: 1px solid #ffffff22; color: var(--text); border-radius: 8px; padding: 8px; }
+#dChatForm button { background: var(--gold); color: var(--ink); border: 0; border-radius: 8px; padding: 0 12px; font-weight: 700; }
+#pin { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #ffffff22; background: #0008; color: var(--text); font-size: 18px; text-align: center; margin-top: 8px; }
