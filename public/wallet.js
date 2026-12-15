@@ -69,31 +69,20 @@
     }
     const breakOn = L.excludedUntil > Date.now();
     const breakNote = breakOn ? `<p class="note warn">Your break is on until ${new Date(L.excludedUntil).toLocaleString()}. You can still withdraw.</p>` : '';
-    if (tab === 'deposit' && data.kind === 'account' && !data.wallet) {
-      body.innerHTML = `${breakNote}<p>Which wallet will you deposit from?</p>
-        <p class="note">Use the wallet that holds the token. Your first deposit from it locks it to your account: we check it for the token, and withdrawals go back to it.</p>
-        <input id="fundIn" class="addr" placeholder="Solana wallet address" spellcheck="false" autocomplete="off">
-        <button class="btn gold" id="fundBtn">Save wallet</button>
-        <button class="btn" id="fundPhantom">Use my Phantom wallet</button>`;
-      $('fundBtn').onclick = () => setFunding($('fundIn').value.trim());
-      $('fundPhantom').onclick = async () => {
-        const provider = window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null);
-        if (!provider) return window.open('https://phantom.app/', '_blank', 'noopener');
-        try { const { publicKey } = await provider.connect(); setFunding(publicKey.toString()); } catch (e) { toast(e.message || 'Cancelled.'); }
-      };
-    } else if (tab === 'deposit') {
-      const lockNote = data.kind === 'account' && !data.fundingVerified
-        ? `<p class="note">Your first deposit from ${esc(short(data.wallet))} locks this wallet to your account. <a href="#" id="fundChange">Use another wallet</a></p>` : '';
+    if (tab === 'deposit') {
+      const first = data.kind === 'account' && !data.wallet;
+      const lockNote = first
+        ? `<p class="note warn">Deposit from the wallet that holds the token to unlock betting. Open that wallet in Phantom: your first deposit links it to your account for good. We check it for the token, and withdrawals go back to it.</p>` : '';
       body.innerHTML = `${breakNote}${lockNote}
         <label class="lbl">Amount</label>
         <div class="amt"><input id="depAmt" type="number" min="${data.minDeposit}" step="0.01" value="0.1"><span>SOL</span></div>
         <div class="quick">${[0.1, 0.5, 1, 2].map((v) => `<button data-v="${v}">${v}</button>`).join('')}</div>
         <button class="btn gold" id="depBtn" ${breakOn ? 'disabled' : ''}>Deposit with Phantom</button>
-        <p class="note">Sends SOL from ${esc(short(data.wallet))} to the table wallet. It shows up after the network confirms it, usually within a minute.</p>
+        <p class="note">Sends SOL from ${data.wallet ? esc(short(data.wallet)) : 'the wallet open in Phantom'} to the table wallet. It shows up after the network confirms it, usually within a minute.</p>
         <details class="manual"><summary>Send by hand instead</summary><p>Send from your connected wallet <b>${esc(short(data.wallet))}</b> only, to:</p><code>${esc(data.house || 'not set up')}</code><p class="note">Transfers from any other wallet can't be matched to you automatically.</p></details>`;
       body.querySelectorAll('.quick button').forEach((b) => (b.onclick = () => ($('depAmt').value = b.dataset.v)));
       $('depBtn').onclick = deposit;
-      if ($('fundChange')) $('fundChange').onclick = (e) => { e.preventDefault(); data.wallet = null; render(); };
+      if (first) body.querySelector('.manual')?.remove(); // the first deposit must go through Phantom so it carries the account's code
     } else if (tab === 'withdraw') {
       body.innerHTML = `<label class="lbl">Amount</label>
         <div class="amt"><input id="wdAmt" type="number" min="${data.minWithdraw}" step="0.01" value="${Math.max(0, Math.floor((data.balance / LAMPORTS) * 100) / 100)}"><span>SOL</span></div>
@@ -123,16 +112,6 @@
     }
   }
 
-  async function setFunding(wallet) {
-    try {
-      await api('/api/funding-wallet', { wallet });
-      toast('Wallet saved. Now deposit from it.', 'win');
-    } catch (e) {
-      toast(e.message, 'lose');
-    }
-    refresh();
-  }
-
   async function deposit() {
     const btn = $('depBtn');
     const provider = window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null);
@@ -141,13 +120,9 @@
     try {
       const { publicKey } = await provider.connect({ onlyIfTrusted: false });
       const pk = publicKey.toString();
-      if (pk !== data.wallet) {
-        // Accounts: switch the not-yet-locked deposit wallet to the one open in Phantom.
-        if (data.kind === 'account' && !data.fundingVerified) await api('/api/funding-wallet', { wallet: pk });
-        else throw new Error(`Switch Phantom to ${short(data.wallet)} first.`);
-      }
+      if (data.wallet && pk !== data.wallet) throw new Error(`Switch Phantom to ${short(data.wallet)} first.`);
       btn.textContent = 'Preparing…';
-      const prep = await api('/api/deposit/prepare', { amount: Number($('depAmt').value) });
+      const prep = await api('/api/deposit/prepare', { amount: Number($('depAmt').value), from: pk });
       btn.textContent = 'Approve in Phantom…';
       const { signature } = await provider.request({ method: 'signAndSendTransaction', params: { message: prep.transaction } });
       btn.textContent = 'Waiting for the network…';

@@ -120,10 +120,10 @@ const realFetch = window.fetch.bind(window);
 const reply = (status, body) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }));
 function profileOf(u, own) {
   const st = statOf(u.id);
-  const p = { id: u.id, name: u.name, avatar: u.avatar || null, kind: u.is_guest ? 'guest' : 'account', joined: u.created_at, tier: u.tier || null,
+  const p = { id: u.id, name: u.name, avatar: u.avatar || null, kind: u.is_guest ? 'guest' : 'account', joined: u.created_at, tier: u.tier || null, share: u.share ?? null,
     stats: { rounds: st.rounds, hands: st.hands, wins: st.wins, losses: st.losses, pushes: st.pushes, blackjacks: st.blackjacks, winRate: st.hands ? Math.round((st.wins / st.hands) * 100) : 0, biggestWin: st.biggest } };
   if (own) Object.assign(p, { username: u.username, wallet: null, fundingWallet: u.funding_wallet || null, fundingVerified: false,
-    holder: { ok: true, amount: null, tier: u.tier, reason: null }, stats: { ...p.stats, wagered: st.wagered, net: st.returned - st.wagered } });
+    holder: { ok: true, amount: u.share ? Math.round(u.share * 1e7) : null, tier: u.tier, reason: null }, stats: { ...p.stats, wagered: st.wagered, net: st.returned - st.wagered } });
   return p;
 }
 window.fetch = (url, opts = {}) => {
@@ -137,7 +137,7 @@ window.fetch = (url, opts = {}) => {
       if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) throw new Error('Username: 3 to 16 letters, numbers or _.');
       if (String(body.password || '').length < 6) throw new Error('Password needs at least 6 characters.');
       if (byName.has(name.toLowerCase())) throw new Error('That username is taken.');
-      const u = newUser(name, false, { username: name.toLowerCase(), tier: 'Gold', created_at: Date.now() }); // preview: every account counts as Gold
+      const u = newUser(name, false, { username: name.toLowerCase(), tier: 'Gold', share: 1.2, created_at: Date.now() }); // preview: every account counts as Gold
       byName.set(name.toLowerCase(), { user: u, password: body.password });
       return reply(200, { token: newToken(u), user: { id: u.id, name: u.name } });
     }
@@ -159,11 +159,6 @@ window.fetch = (url, opts = {}) => {
       return reply(200, profileOf(me, true));
     }
     if (path === '/api/profile') return reply(200, profileOf(me, true));
-    if (path === '/api/funding-wallet') {
-      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(body.wallet || ''))) throw new Error('That is not a Solana wallet address.');
-      me.funding_wallet = body.wallet;
-      return reply(200, profileOf(me, true));
-    }
     throw new Error('Not available in the preview.');
   } catch (e) {
     return reply(e.status || 400, { error: e.message });
@@ -315,12 +310,13 @@ class Bot {
   }
 }
 const bots = [new Bot('solwhale', 1, [25, 50, 100], 'Diamond', '🐺'), new Bot('mika', 4, [5, 10, 25], 'Silver', '🦊'), new Bot('degen_42', 6, [1, 5, 5, 10], 'Holder', null)];
+bots[0].user.share = 2.75; bots[1].user.share = 0.88; bots[2].user.share = 0.004;
 for (const b of bots) {
   const st = statOf(b.user.id);
   Object.assign(st, { rounds: 40 + b.user.id * 17, hands: 44 + b.user.id * 18, wins: 20 + b.user.id * 8, losses: 22 + b.user.id * 9, blackjacks: 2 + b.user.id, biggest: 2500 * b.user.id });
 }
 // A little backlog so the chat is not empty when the preview opens (demo only).
-const watchers = [['NeonNova', 'Gold', '👑'], ['CryptoKai', null, null], ['ByteBaddie', 'Silver', '🌙']].map(([n, tier, avatar]) => newUser(n, false, { tier, avatar }));
+const watchers = [['NeonNova', 'Gold', '👑', 1.4], ['CryptoKai', null, null, null], ['ByteBaddie', 'Silver', '🌙', 0.31]].map(([n, tier, avatar, share]) => newUser(n, false, { tier, avatar, share }));
 [[watchers[0], 'gm gm, who is dealing tonight?'], [bots[0].user, 'table is hot today 🔥'], [watchers[1], 'LFG'], [bots[2].user, 'one more round then sleep'],
  [watchers[2], 'that 21 last hand was clean'], [bots[1].user, 'gm table']].forEach(([u, t]) => { try { broadcast('chat', chat.post(u, t)); } catch {} });
 setInterval(() => { const u = watchers[Math.floor(Math.random() * watchers.length)]; try { broadcast('chat', chat.post(u, LINES[Math.floor(Math.random() * LINES.length)])); } catch {} }, 25000);

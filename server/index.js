@@ -20,7 +20,7 @@ import { bonusOf } from './currencies.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance } = {}) {
+export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, tokenSupply } = {}) {
   const db = openDb(cfg.dbPath);
   const ledger = new Ledger(db);
   const auth = new Auth(db, ledger);
@@ -30,7 +30,7 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance } = {
   const payments = new Payments({ db, ledger, compliance, config: cfg, rpc, onBalance: (uid) => pushBalance(uid) });
   const bankroll = new Bankroll({ db, config: cfg, payments, fetchPrice });
   const sweeper = new Sweeper({ db, config: cfg, payments });
-  const players = new Players({ db, ledger, config: cfg, real, tokenBalance });
+  const players = new Players({ db, ledger, config: cfg, real, tokenBalance, tokenSupply });
   payments.onFundingVerified = (uid) => {
     players.cache.delete(uid);
     for (const s of socketsByUser.get(uid) || []) s.emit('event', { type: 'toast', text: 'Deposit wallet confirmed. It is now locked to your account.' });
@@ -211,12 +211,6 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance } = {
     refreshSeat(u);
     return players.profile(u.id, cfg.currency, { own: true });
   }));
-  app.post('/api/funding-wallet', api(async (req, b) => {
-    const u = players.setFundingWallet(anyUser(req), String(b.wallet || '').trim());
-    const holder = await players.holder(u, { fresh: true });
-    for (const s of socketsByUser.get(u.id) || []) s.emit('event', { type: 'holder', ...holder });
-    return players.profile(u.id, cfg.currency, { own: true });
-  }));
 
   // ---------- wallet (real money) ----------
   const sessionUser = (req) => {
@@ -236,11 +230,11 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance } = {
 
   app.get('/api/wallet', api((req) => {
     const u = sessionUser(req);
-    return { ...payments.info(), wallet: u.wallet || u.funding_wallet, kind: players.kind(u), fundingVerified: !!u.funding_verified, payoutWallet: players.payoutWallet(u), balance: ledger.balance(u.id, cfg.currency), limits: compliance.limits(u.id), ...payments.history(u.id) };
+    return { ...payments.info(), wallet: u.wallet || (u.funding_verified ? u.funding_wallet : null), kind: players.kind(u), fundingVerified: !!u.funding_verified, payoutWallet: players.payoutWallet(u), balance: ledger.balance(u.id, cfg.currency), limits: compliance.limits(u.id), ...payments.history(u.id) };
   }));
   app.post('/api/deposit/prepare', api((req, b) => {
     const u = sessionUser(req);
-    return payments.prepareDeposit(u, b.amount, countryByUser.get(u.id));
+    return payments.prepareDeposit(u, b.amount, countryByUser.get(u.id), String(b.from || ''));
   }));
   app.post('/api/deposit/confirm', api((req, b) => {
     const u = sessionUser(req);

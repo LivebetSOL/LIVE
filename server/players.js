@@ -2,22 +2,24 @@
 //
 // Betting needs a token holder. Two ways in:
 //   1. Phantom sign-in: the signed-in wallet is checked for the token.
-//   2. Username + password account: the wallet the player deposits from is checked. On a SOL table that
-//      wallet counts only after a deposit from it has been credited (that proves it is theirs). On a
-//      play-money table there are no deposits, so the wallet they enter is used as is.
+//   2. Username + password account: the wallet their first deposit came from is checked. That deposit is
+//      made through the site, signed in Phantom and tagged with a code only this account was given, so
+//      it proves the wallet is theirs. Nobody can type in a wallet address. On a play-money table there
+//      are no deposits, so accounts there need a wallet sign-in to pass the token check.
 // Guests can watch and chat only.
-import { isWallet, sanitizeName } from './auth.js';
-import { tokenBalance as defaultTokenBalance } from './solana.js';
+import { sanitizeName } from './auth.js';
+import { tokenBalance as defaultTokenBalance, tokenSupply as defaultTokenSupply } from './solana.js';
 
 export const AVATARS = ['🂡', '🃏', '♠️', '♥️', '♦️', '♣️', '🎲', '🔥', '💎', '🚀', '🐺', '🦊', '🐸', '👑', '🌙', '⚡'];
 
 export class Players {
-  constructor({ db, ledger, config, real, tokenBalance = defaultTokenBalance }) {
+  constructor({ db, ledger, config, real, tokenBalance = defaultTokenBalance, tokenSupply = defaultTokenSupply }) {
     this.db = db;
     this.ledger = ledger;
     this.cfg = config;
     this.real = real;
     this.tokenBalance = tokenBalance;
+    this.tokenSupply = tokenSupply;
     this.cache = new Map(); // userId -> { at, info }
   }
 
@@ -32,7 +34,7 @@ export class Players {
   /** The wallet whose token balance counts for this player, or null. */
   holderWallet(u) {
     if (u.wallet) return u.wallet;
-    if (u.funding_wallet && (u.funding_verified || !this.real)) return u.funding_wallet;
+    if (u.funding_wallet && u.funding_verified) return u.funding_wallet;
     return null;
   }
 
@@ -66,33 +68,20 @@ export class Players {
     if (!this.cfg.tokenMint) return { ok: !this.cfg.gateEnabled, amount: null, tier: null, wallet, reason: this.cfg.gateEnabled ? 'The token is not set up yet.' : null };
     if (!wallet) {
       const reason = this.real
-        ? u.funding_wallet
-          ? 'Deposit from your wallet first. Once it arrives we can check that wallet holds the token.'
-          : 'Add the wallet that holds the token in Deposit, then deposit from it.'
-        : 'Add the wallet that holds the token in your profile.';
+        ? 'Deposit from the wallet that holds the token to unlock betting.'
+        : 'This free-chip table checks the token through a wallet sign-in. Connect Phantom to play.';
       return { ok: !this.cfg.gateEnabled, amount: 0, tier: null, wallet: null, reason: this.cfg.gateEnabled ? reason : null };
     }
     try {
       const amount = await this.tokenBalance(wallet);
       const tier = this.tierFor(amount);
+      const supply = await this.tokenSupply().catch(() => null);
+      const share = supply ? (amount / supply) * 100 : null; // % of total supply
       const ok = !this.cfg.gateEnabled || amount >= this.cfg.minTokenBalance;
-      return { ok, amount, tier: tier?.name || null, wallet, reason: ok ? null : `You need at least ${this.cfg.minTokenBalance.toLocaleString()} tokens to play (that wallet holds ${amount.toLocaleString()}).` };
+      return { ok, amount, share, tier: tier?.name || null, wallet, reason: ok ? null : `You need at least ${this.cfg.minTokenBalance.toLocaleString()} tokens to play (that wallet holds ${amount.toLocaleString()}).` };
     } catch {
       return { ok: false, amount: null, tier: null, wallet, reason: 'Could not check your token balance. Try again shortly.' };
     }
-  }
-
-  /** Accounts only: set the wallet they will deposit from. Locked once a deposit from it is credited. */
-  setFundingWallet(u, wallet) {
-    if (this.kind(u) !== 'account') throw new Error('Only username accounts add a deposit wallet.');
-    if (u.funding_verified) throw new Error('Your deposit wallet is locked after your first deposit.');
-    if (!isWallet(wallet)) throw new Error('That is not a Solana wallet address.');
-    if (this.db.prepare('SELECT 1 FROM users WHERE wallet = ?').get(wallet)) throw new Error('That wallet signs in on its own. Use Connect wallet instead.');
-    const other = this.db.prepare('SELECT id FROM users WHERE funding_wallet = ? AND id != ?').get(wallet, u.id);
-    if (other) throw new Error('That wallet is linked to another account.');
-    this.db.prepare('UPDATE users SET funding_wallet = ? WHERE id = ?').run(wallet, u.id);
-    this.cache.delete(u.id);
-    return this.get(u.id);
   }
 
   /** Called by payments when a deposit from an account's wallet is credited. */
@@ -166,6 +155,7 @@ export class Players {
       kind,
       joined: u.created_at,
       tier: h.tier,
+      share: h.share ?? null,
       stats: {
         rounds: st.rounds, hands: st.hands, wins: st.wins, losses: st.losses, pushes: st.pushes, blackjacks: st.blackjacks,
         winRate: st.hands ? Math.round((st.wins / st.hands) * 100) : 0,

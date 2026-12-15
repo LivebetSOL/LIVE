@@ -23,7 +23,7 @@ function setup(over = {}, balances = {}) {
   const ledger = new Ledger(db);
   const cfg = { ...config, tokenMint: MINT, gateEnabled: true, minTokenBalance: 1, holderTiers: tiers, vipSeats: [3], vipMinTier: 'Gold', ...over };
   const auth = new Auth(db, ledger);
-  const players = new Players({ db, ledger, config: cfg, real: cfg.currency === 'SOL', tokenBalance: async (w) => balances[w] ?? 0 });
+  const players = new Players({ db, ledger, config: cfg, real: cfg.currency === 'SOL', tokenBalance: async (w) => balances[w] ?? 0, tokenSupply: async () => null });
   return { db, ledger, cfg, auth, players };
 }
 
@@ -65,56 +65,96 @@ test('guests cannot play; wallet users are checked for the token and get a tier'
   assert.match(e.reason, /at least 1 tokens/);
 });
 
-test('account on a SOL table counts its wallet only after a deposit from it', async () => {
+function solSetup(balances) {
   const house = newKeypair();
-  const w = newKeypair().publicKey;
-  const { db, ledger, auth, players, cfg } = setup({ currency: 'SOL', houseSecretKey: house.secretKey, solanaNetwork: 'devnet' }, { [w]: 5000 });
-  let acct = auth.register('dep_tester', 'password').user;
-  assert.match((await players.holder(acct)).reason, /Add the wallet/);
-  acct = players.setFundingWallet(acct, w);
-  const before = await players.holder(acct, { fresh: true });
-  assert.equal(before.ok, false);
-  assert.match(before.reason, /Deposit from your wallet first/);
-
-  const compliance = new Compliance({ db, config: cfg });
-  compliance.confirmAge(acct.id);
-  const s = bs58.encode(nacl.randomBytes(64));
+  const env = setup({ currency: 'SOL', houseSecretKey: house.secretKey, solanaNetwork: 'devnet' }, balances);
+  const compliance = new Compliance({ db: env.db, config: env.cfg });
+  const txs = new Map();
   const rpc = async (m, p) => {
-    if (m === 'getTransaction' && p[0] === s)
-      return { meta: { err: null, innerInstructions: [] }, transaction: { message: { instructions: [{ program: 'system', parsed: { type: 'transfer', info: { source: w, destination: house.publicKey, lamports: 2e8 } } }] } } };
+    if (m === 'getLatestBlockhash') return { value: { blockhash: bs58.encode(nacl.randomBytes(32)), lastValidBlockHeight: 1000 } };
+    if (m === 'getTransaction') return txs.get(p[0]) || null;
     throw new Error('unexpected ' + m);
   };
-  const payments = new Payments({ db, ledger, compliance, config: cfg, rpc });
-  payments.onFundingVerified = (id) => players.cache.delete(id);
-  const r = await payments.confirmDeposit(acct, s);
+  const payments = new Payments({ db: env.db, ledger: env.ledger, compliance, config: env.cfg, rpc });
+  payments.onFundingVerified = (id) => env.players.cache.delete(id);
+  // A signed transfer to the house, as getTransaction(jsonParsed) returns it.
+  const send = (source, lamports, memo) => {
+    const s = bs58.encode(nacl.randomBytes(64));
+    const instructions = [{ program: 'system', parsed: { type: 'transfer', info: { source, destination: house.publicKey, lamports } } }];
+    if (memo) instructions.push({ program: 'spl-memo', parsed: memo });
+    txs.set(s, { meta: { err: null, innerInstructions: [] }, transaction: { message: { instructions } } });
+    return s;
+  };
+  return { ...env, compliance, payments, send };
+}
+
+test('account: the first deposit through the site links and locks the wallet that sent it', async () => {
+  const w = newKeypair().publicKey;
+  const { db, ledger, auth, players, payments, compliance, send } = solSetup({ [w]: 5000 });
+  let acct = auth.register('dep_tester', 'password').user;
+  compliance.confirmAge(acct.id);
+  assert.match((await players.holder(acct)).reason, /Deposit from the wallet that holds the token to unlock betting/);
+  await assert.rejects(payments.prepareDeposit(acct, 0.2, null, ''), /Phantom/);
+  await payments.prepareDeposit(acct, 0.2, null, w);
+  assert.equal(players.get(acct.id).funding_wallet, null); // nothing is stored until the deposit arrives
+  const nonce = db.prepare('SELECT nonce FROM deposit_intents WHERE user_id = ?').get(acct.id).nonce;
+  const r = await payments.confirmDeposit(acct, send(w, 2e8, `deposit:${acct.id}:${nonce}`));
   assert.equal(r.status, 'credited');
   assert.equal(ledger.balance(acct.id, 'SOL'), 2e8);
   acct = players.get(acct.id);
-  assert.equal(acct.funding_verified, 1);
-  const after = await players.holder(acct);
-  assert.equal(after.ok, true);
-  assert.equal(after.tier, 'Gold');
+  assert.equal(acct.funding_wallet, w);
+  const h = await players.holder(acct);
+  assert.equal(h.ok, true);
+  assert.equal(h.tier, 'Gold');
   assert.equal(players.payoutWallet(acct), w);
-  assert.throws(() => players.setFundingWallet(acct, newKeypair().publicKey), /locked/);
-  // Withdrawals go back to that wallet.
+  // Later deposits from that wallet need no code; withdrawals go back to it.
+  assert.equal((await payments.confirmDeposit(acct, send(w, 1e8))).status, 'credited');
   const wd = payments.requestWithdrawal(acct, 0.05);
   assert.equal(db.prepare('SELECT wallet FROM withdrawals WHERE id = ?').get(wd.id).wallet, w);
 });
 
-test('a wallet cannot be claimed twice, and signing in with it drops an unproven claim', () => {
+test("account: a transfer without this account's deposit code links nothing", async () => {
+  const mine = newKeypair().publicKey;
+  const attacker = newKeypair().publicKey;
+  const { db, auth, players, payments, compliance, send } = solSetup({});
+  const victim = auth.register('victim', 'password').user;
+  const other = auth.register('other', 'password').user;
+  compliance.confirmAge(victim.id);
+  await payments.prepareDeposit(victim, 0.1, null, mine);
+  const vNonce = db.prepare('SELECT nonce FROM deposit_intents WHERE user_id = ?').get(victim.id).nonce;
+  // No memo, a made-up code, and the victim's code under another account's id: all unmatched.
+  for (const memo of [null, `deposit:${victim.id}:0123456789abcdef`, `deposit:${other.id}:${vNonce}`]) {
+    const r = await payments._processSignature(send(attacker, 1e7, memo));
+    assert.equal(r.status, 'unmatched');
+  }
+  assert.equal(players.get(victim.id).funding_wallet, null);
+  assert.equal(players.get(other.id).funding_wallet, null);
+  // A wallet that signs in with Phantom cannot be linked to an account.
+  db.prepare('INSERT INTO users (name, wallet, created_at) VALUES (?, ?, ?)').run('W', attacker, Date.now());
+  await assert.rejects(payments.prepareDeposit(victim, 0.1, null, attacker), /already linked/);
+});
+
+test('a linked deposit wallet cannot sign in with Phantom on its own', () => {
   const kp = nacl.sign.keyPair();
   const w = bs58.encode(kp.publicKey);
-  const { auth, players } = setup();
+  const { db, auth } = setup();
   const a = auth.register('first', 'password').user;
-  const b = auth.register('second', 'password').user;
-  players.setFundingWallet(a, w);
-  assert.throws(() => players.setFundingWallet(b, w), /another account/);
+  db.prepare('UPDATE users SET funding_wallet = ?, funding_verified = 1 WHERE id = ?').run(w, a.id);
   const { nonce } = auth.nonce(w);
   const sigB58 = bs58.encode(nacl.sign.detached(new TextEncoder().encode(signInMessage(w, nonce)), kp.secretKey));
-  auth.verifyWallet(w, nonce, sigB58);
-  assert.equal(players.get(a.id).funding_wallet, null);
-  const c = auth.register('third', 'password').user;
-  assert.throws(() => players.setFundingWallet(c, w), /signs in on its own/);
+  assert.throws(() => auth.verifyWallet(w, nonce, sigB58), /belongs to the account "first"/);
+});
+
+test('holders see their share of the total supply', async () => {
+  const w = newKeypair().publicKey;
+  const db = openDb(':memory:');
+  const ledger = new Ledger(db);
+  const cfg = { ...config, tokenMint: MINT, gateEnabled: true, minTokenBalance: 1, holderTiers: tiers };
+  const players = new Players({ db, ledger, config: cfg, real: false, tokenBalance: async () => 8_800_000, tokenSupply: async () => 1_000_000_000 });
+  db.prepare('INSERT INTO users (name, wallet, created_at) VALUES (?, ?, ?)').run('W', w, Date.now());
+  const u = db.prepare('SELECT * FROM users WHERE wallet = ?').get(w);
+  const pub = await players.profile(u.id, 'PLAY');
+  assert.equal(pub.share.toFixed(2), '0.88');
 });
 
 test('stats add up per round and Gold holders get cashback on a losing round', () => {

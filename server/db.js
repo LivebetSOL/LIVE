@@ -126,8 +126,12 @@ export function openDb(file = config.dbPath) {
   const add = (name, def) => cols.has(name) || db.exec(`ALTER TABLE users ADD COLUMN ${name} ${def}`);
   add('username', 'TEXT');             // registered accounts (no wallet): lower-case login name
   add('pass_hash', 'TEXT');
-  add('funding_wallet', 'TEXT');       // accounts: the wallet they deposit from (token is checked here)
-  add('funding_verified', 'INTEGER NOT NULL DEFAULT 0'); // 1 once a deposit from it was credited
+  add('funding_wallet', 'TEXT');       // accounts: the wallet their first deposit came from (token is checked here)
+  add('funding_verified', 'INTEGER NOT NULL DEFAULT 0'); // always 1 when funding_wallet is set (kept for older databases)
+  // Deposit codes handed to a signed-in player. An account's first deposit must carry one in its memo:
+  // that, plus the sender's signature on the transfer, proves the sending wallet is theirs.
+  db.exec('CREATE TABLE IF NOT EXISTS deposit_intents (nonce TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL)');
+  db.exec('UPDATE users SET funding_wallet = NULL WHERE funding_verified = 0'); // drop any unproven wallets from older builds
   add('avatar', 'TEXT');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_username ON users(username)');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_funding ON users(funding_wallet)');

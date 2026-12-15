@@ -23,6 +23,7 @@
   function initials(name) {
     return String(name).replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2).toUpperCase() || '?';
   }
+  const shareText = (x) => (x == null ? '' : x < 0.01 ? '<0.01%' : (x < 1 ? x.toFixed(2) : x < 10 ? x.toFixed(2) : x.toFixed(1)) + '%');
   function tierBadge(t) {
     return t ? `<span class="tier-badge ${window.BJ.tierCls(t)}">${esc(t)}</span>` : '<span class="tier-badge none">No tier</span>';
   }
@@ -94,29 +95,18 @@
     const p = prof;
     const h = p.holder || {};
     let html = '';
-    if (h.ok && p.tier) html += `<div class="ok">✓ Token holder · ${h.amount != null ? Number(h.amount).toLocaleString() + ' tokens' : ''}</div>`;
+    if (h.ok && p.tier) html += `<div class="ok">✓ Token holder${h.amount != null ? ' · ' + Number(h.amount).toLocaleString() + ' tokens' : ''}${p.share != null ? ' · ' + shareText(p.share) + ' of supply' : ''}</div>`;
     else if (h.ok) html += `<div class="ok">✓ You can play at this table.</div>`;
     else html += `<div class="no">${esc(h.reason || 'You cannot play yet.')}</div>`;
     if (p.kind === 'account') {
-      if (p.fundingVerified) {
-        html += `<p>Deposit wallet <code>${esc(p.fundingWallet)}</code><br><span class="muted small">Locked to your account. We check this wallet for the token, and withdrawals go back to it.</span></p>`;
-      } else {
-        html += `<p class="muted small">${cfg.real
-          ? 'Add the wallet that holds the token, then deposit from it. Once the deposit arrives, that wallet is locked to your account and checked for the token.'
-          : 'Add the wallet that holds the token so we can check it.'}</p>
-          <div class="row"><input id="fundIn" placeholder="Your Solana wallet address" value="${esc(p.fundingWallet || '')}" spellcheck="false" autocomplete="off"><button class="ctl" id="fundSave">Save</button></div>`;
+      if (p.fundingWallet) {
+        html += `<p>Deposit wallet <code>${esc(p.fundingWallet)}</code><br><span class="muted small">Proven by your first deposit and locked to your account. We check this wallet for the token, and withdrawals go back to it.</span></p>`;
+      } else if (cfg.real) {
+        html += `<p class="muted small">Your first deposit links the wallet it comes from to your account, so send it from the wallet that holds the token.</p><button class="btn gold" id="profDeposit">Deposit</button>`;
       }
     }
     $('profHolder').innerHTML = html;
-    if ($('fundSave')) $('fundSave').onclick = async () => {
-      try {
-        prof = await api('/api/funding-wallet', { wallet: $('fundIn').value.trim() });
-        render();
-        window.BJ.toast('Wallet saved.', 'win');
-      } catch (e) {
-        window.BJ.toast(e.message, 'lose');
-      }
-    };
+    if ($('profDeposit')) $('profDeposit').onclick = () => { close(); window.BJWallet?.open('deposit'); };
   }
 
   async function save(body) {
@@ -146,7 +136,7 @@
     }
     const { cfg } = ctx();
     box.dataset.id = id;
-    box.innerHTML = `<div class="ph"><span class="big-ava ${window.BJ.tierCls(p.tier)}">${esc(p.avatar || initials(p.name))}</span><div><b>${esc(p.name)}</b>${p.kind === 'guest' ? '<span class="tier-badge none">Guest</span>' : tierBadge(p.tier)}</div></div>
+    box.innerHTML = `<div class="ph"><span class="big-ava ${window.BJ.tierCls(p.tier)}">${esc(p.avatar || initials(p.name))}</span><div><b>${esc(p.name)}</b>${p.kind === 'guest' ? '<span class="tier-badge none">Guest</span>' : tierBadge(p.tier)}${p.share != null ? `<div class="share">Holds <b>${shareText(p.share)}</b> of supply</div>` : ''}</div></div>
       <div class="grid"><div><b>${p.stats.hands}</b><span>Hands</span></div><div><b>${p.stats.winRate}%</b><span>Won</span></div><div><b>${p.stats.blackjacks}</b><span>Blackjacks</span></div></div>
       <p class="muted small" style="margin:8px 0 0">Biggest win ${esc(fmt(p.stats.biggestWin, cfg.currency))} · joined ${new Date(p.joined).toLocaleDateString()}</p>`;
     const r = anchor.getBoundingClientRect();

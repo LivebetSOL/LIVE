@@ -94,9 +94,7 @@ export class Auth {
     let user = this.db.prepare('SELECT * FROM users WHERE wallet = ?').get(wallet);
     if (!user) {
       const owner = this.db.prepare('SELECT * FROM users WHERE funding_wallet = ?').get(wallet);
-      if (owner?.funding_verified) throw new Error(`This wallet belongs to the account "${owner.name}". Sign in with that username and password.`);
-      // Signing proves ownership, so an unproven claim on this wallet by an account is dropped.
-      if (owner) this.db.prepare('UPDATE users SET funding_wallet = NULL WHERE id = ?').run(owner.id);
+      if (owner) throw new Error(`This wallet belongs to the account "${owner.name}". Sign in with that username and password.`);
       const display = sanitizeName(name) || wallet.slice(0, 4) + '…' + wallet.slice(-4);
       const r = this.db.prepare('INSERT INTO users (name, wallet, created_at) VALUES (?, ?, ?)').run(display, wallet, Date.now());
       user = this.db.prepare('SELECT * FROM users WHERE id = ?').get(Number(r.lastInsertRowid));

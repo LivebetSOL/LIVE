@@ -39,3 +39,14 @@ export async function passesGate(wallet) {
     return { ok: false, amount: null, reason: 'Could not check your token balance. Try again shortly.' };
   }
 }
+
+let supplyCache = { at: 0, mint: '', amount: null };
+/** Total supply of the token in whole tokens. Cached for 10 minutes. */
+export async function tokenSupply(mint = config.tokenMint) {
+  if (!mint) return null;
+  if (supplyCache.mint === mint && Date.now() - supplyCache.at < 600_000) return supplyCache.amount;
+  const r = await rpc('getTokenSupply', [mint, { commitment: 'confirmed' }]);
+  const amount = Number(r.value.uiAmount || 0) || null;
+  supplyCache = { at: Date.now(), mint, amount };
+  return amount;
+}

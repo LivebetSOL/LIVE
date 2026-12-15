@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import bs58 from 'bs58';
 import { transferMessage, serializeTx, signMessage, keypairFromSecret, LAMPORTS_PER_SOL } from './solanaTx.js';
 import { InsufficientFunds } from './ledger.js';
+import { isWallet } from './auth.js';
 
 const FEE_LAMPORTS = 10_000;
 const DAY = 86_400_000;
@@ -61,24 +62,35 @@ export class Payments {
 
   _need(user) {
     if (!this.house) throw new Error('Payments are not set up on this server (HOUSE_SECRET_KEY).');
-    if (!user?.wallet && !user?.funding_wallet) throw new Error(user?.username ? 'Add the wallet you will deposit from first.' : 'Sign in first.');
+    if (!user?.wallet && !user?.username) throw new Error('Sign in first.');
   }
 
-  /** Where a player's deposits come from: the sign-in wallet, or an account's deposit wallet. */
+  /** Where a player's deposits come from: the sign-in wallet, or an account's proven deposit wallet. */
   _source(user) {
-    return user.wallet || user.funding_wallet;
+    return user.wallet || (user.funding_verified ? user.funding_wallet : null);
   }
 
   // ---------- deposits ----------
   /** Unsigned transfer for the player's wallet to sign and send (Phantom signAndSendTransaction). */
-  async prepareDeposit(user, sol, country) {
+  async prepareDeposit(user, sol, country, from) {
     this._need(user);
+    // An account's first deposit comes from whatever wallet the player opens in Phantom. Nothing is
+    // stored about that wallet until the signed transfer arrives with this account's deposit code.
+    let source = this._source(user);
+    if (!source) {
+      if (!isWallet(from)) throw new Error('Open the wallet that holds the token in Phantom first.');
+      if (this.db.prepare('SELECT 1 FROM users WHERE wallet = ? OR funding_wallet = ?').get(from, from)) throw new Error('That wallet is already linked to another player.');
+      source = from;
+    }
     const lamports = toLamports(sol);
     if (!(lamports >= toLamports(this.cfg.minDeposit))) throw new Error(`Minimum deposit is ${this.cfg.minDeposit} SOL.`);
     this.compliance.checkDeposit(user.id, lamports, country);
     const { value } = await this.rpc('getLatestBlockhash', [{ commitment: 'finalized' }]);
-    const memo = `deposit:${user.id}:${crypto.randomBytes(4).toString('hex')}`;
-    const msg = transferMessage({ from: this._source(user), to: this.house.publicKey, lamports, blockhash: value.blockhash, memo });
+    const nonce = crypto.randomBytes(8).toString('hex');
+    this.db.prepare('DELETE FROM deposit_intents WHERE created_at < ?').run(this.now() - 7 * DAY);
+    this.db.prepare('INSERT INTO deposit_intents (nonce, user_id, created_at) VALUES (?, ?, ?)').run(nonce, user.id, this.now());
+    const memo = `deposit:${user.id}:${nonce}`;
+    const msg = transferMessage({ from: source, to: this.house.publicKey, lamports, blockhash: value.blockhash, memo });
     return { transaction: bs58.encode(serializeTx(msg)), lamports, house: this.house.publicKey, network: this.cfg.solanaNetwork };
   }
 
@@ -114,10 +126,21 @@ export class Payments {
     }
     if (bySource.size === 0) return { status: 'ignored' }; // e.g. the house's own payout
     const [[wallet, lamports]] = [...bySource];
-    const user =
-      bySource.size === 1
-        ? this.db.prepare('SELECT * FROM users WHERE wallet = ?').get(wallet) || this.db.prepare('SELECT * FROM users WHERE funding_wallet = ?').get(wallet)
-        : null;
+    let user = null;
+    let bind = false;
+    if (bySource.size === 1) {
+      user = this.db.prepare('SELECT * FROM users WHERE wallet = ? OR (funding_wallet = ? AND funding_verified = 1)').get(wallet, wallet) || null;
+      if (!user) {
+        // An account's first deposit: the memo must carry a deposit code we gave that account.
+        const m = memoOf(ixs).match(/^deposit:(\d+):([0-9a-f]{16})$/);
+        const intent = m && this.db.prepare('SELECT * FROM deposit_intents WHERE nonce = ? AND user_id = ?').get(m[2], Number(m[1]));
+        const acct = intent && this.db.prepare('SELECT * FROM users WHERE id = ?').get(intent.user_id);
+        if (acct && acct.username && !acct.wallet && !acct.funding_wallet) {
+          user = acct;
+          bind = true;
+        }
+      }
+    }
     const status = user ? 'credited' : 'unmatched';
     try {
       this.db.prepare('INSERT INTO deposits (signature, user_id, wallet, lamports, status, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(signature, user?.id ?? null, wallet, lamports, status, this.now());
@@ -126,9 +149,10 @@ export class Payments {
       throw e;
     }
     if (user) {
-      if (!user.wallet && !user.funding_verified) {
-        // First deposit from an account's wallet: that wallet is now proven theirs and is locked.
-        this.db.prepare('UPDATE users SET funding_verified = 1 WHERE id = ?').run(user.id);
+      if (bind) {
+        // The account's first deposit: the wallet that signed it is now theirs, locked for good.
+        this.db.prepare('UPDATE users SET funding_wallet = ?, funding_verified = 1 WHERE id = ?').run(wallet, user.id);
+        this.compliance.audit(user.id, 'deposit-wallet-linked', { wallet, signature });
         this.onFundingVerified?.(user.id);
       }
       this.ledger.credit(user.id, 'SOL', lamports, 'deposit');
@@ -297,3 +321,9 @@ export function isSignature(s) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref?.());
+
+/** Text of the first memo instruction in a parsed transaction, or ''. */
+function memoOf(ixs) {
+  for (const ix of ixs) if (ix.program === 'spl-memo' && typeof ix.parsed === 'string') return ix.parsed;
+  return '';
+}
