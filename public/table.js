@@ -1,6 +1,6 @@
 /* Player table client. The server is authoritative: this file only renders state and sends intents. */
 (function () {
-  const { cardEl, fmt, handLabel, b58encode, playWhep } = window.BJ;
+  const { cardEl, chipEl, toChips, fmt, handLabel, b58encode, playWhep, sfx } = window.BJ;
   const $ = (id) => document.getElementById(id);
   const socket = io();
   const store = {
@@ -39,6 +39,13 @@
     tryResume();
   });
 
+  const SPEAKER_ON = '<svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>';
+  const SPEAKER_OFF = '<svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M4 9v6h4l5 4V5L8 9H4zm12.6 3 2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4z"/></svg>';
+  const paintSound = () => ($('soundBtn').innerHTML = sfx.on ? SPEAKER_ON : SPEAKER_OFF);
+  paintSound();
+  $('soundBtn').onclick = () => { sfx.toggle(); paintSound(); sfx.click(); };
+  document.addEventListener('pointerdown', () => sfx.unlock(), { once: true });
+
   $('dealerBtn').onclick = () => {
     const p = $('dealerPanel');
     if (!$('dealerFrame').src) $('dealerFrame').src = 'dealer.html';
@@ -46,8 +53,13 @@
   };
   $('dealerClose').onclick = () => $('dealerPanel').classList.add('hidden');
 
+  let cardCount = 0;
   socket.on('state', (s) => {
     clockOffset = s.serverNow - Date.now();
+    const n = s.dealer.cards.length + s.seats.reduce((a, x) => a + (x ? x.hands.reduce((b, h) => b + h.cards.length, 0) : 0), 0);
+    if (n > cardCount) sfx.card();
+    cardCount = n;
+    if (state && state.phase === 'BETTING' && s.phase === 'DEALING') sfx.closed();
     if (s.roundId !== lastRoundId && s.phase === 'BETTING') {
       betStack = [];
       lastRoundId = s.roundId;
@@ -57,6 +69,7 @@
   });
 
   socket.on('actions', (a) => {
+    if (a.length && !actions.length) sfx.turn();
     actions = a;
     renderDecision();
   });
@@ -67,6 +80,9 @@
       renderBottom();
     } else if (ev.type === 'toast') toast(ev.text);
     else if (ev.type === 'result') {
+      const bj = ev.hands.includes('blackjack');
+      if (bj) sfx.blackjack(); else if (ev.net > 0) sfx.win(); else if (ev.net === 0) sfx.push(); else sfx.lose();
+      floatAmount(ev.net, bj);
       if (ev.net > 0) toast(`You win ${fmt(ev.net, cfg.currency)}`, 'win');
       else if (ev.net === 0) toast('Push. Stake returned.');
       else toast(`Dealer wins this one (${fmt(-ev.net, cfg.currency)})`, 'lose');
@@ -173,6 +189,7 @@
     const v = $('stream');
     const showVideo = () => {
       $('placeholder').classList.add('hidden');
+      $('app').classList.add('live');
       $('unmute').classList.remove('hidden');
     };
     if (cfg.streamWhepUrl) {
@@ -183,7 +200,7 @@
     }
     $('unmute').onclick = () => {
       v.muted = !v.muted;
-      $('unmute').textContent = v.muted ? '🔇 Tap for sound' : '🔊 Sound on';
+      $('unmute').textContent = v.muted ? 'Video sound off' : 'Video sound on';
     };
   }
 
@@ -191,12 +208,14 @@
   function renderChips() {
     const tray = $('chipTray');
     tray.innerHTML = '';
-    cfg.chips.forEach((c, idx) => {
+    cfg.chips.forEach((c) => {
       const b = document.createElement('button');
-      b.className = 'chip c' + idx + (c === selectedChip ? ' sel' : '');
-      b.textContent = c >= 1000 ? c / 1000 + 'K' : c;
+      b.className = 'chip' + (c === selectedChip ? ' sel' : '');
+      b.title = 'Chip ' + c;
+      b.appendChild(chipEl(c, cfg.chips));
       b.onclick = () => {
         selectedChip = c;
+        sfx.click();
         renderChips();
       };
       tray.appendChild(b);
@@ -208,6 +227,7 @@
 
   function sendBet(amount, onFail) {
     socket.emit('bet', { amount }, (r) => {
+      if (r.ok) sfx.chip();
       if (!r.ok) {
         toast(r.error, 'lose');
         onFail && onFail();
@@ -246,6 +266,7 @@
   // ---------- decisions ----------
   document.querySelectorAll('#decision .dec').forEach((b) => {
     b.onclick = () => {
+      sfx.click();
       document.querySelectorAll('#decision .dec').forEach((x) => (x.disabled = true));
       socket.emit('action', { act: b.dataset.act }, (r) => !r.ok && toast(r.error));
     };
@@ -315,6 +336,7 @@
     for (let i = box.children.length; i < cards.length; i++) {
       const el = cardEl(cards[i]);
       el.dataset.code = cards[i];
+      el.style.setProperty('--i', i);
       el.classList.add('deal-in');
       box.appendChild(el);
     }
@@ -324,7 +346,7 @@
   function seatPos(i) {
     const a = (Math.PI * (15 + (i * 150) / 6)) / 180; // 15°..165°
     const x = 50 + 42 * Math.cos(a);
-    const y = 18 + 58 * Math.sin(a);
+    const y = 30 + 48 * Math.sin(a);
     return { x, y };
   }
 
@@ -339,7 +361,7 @@
         const p = seatPos(i);
         el.style.left = p.x + '%';
         el.style.top = p.y + '%';
-        el.innerHTML = `<div class="hands"></div><button class="spot"><span class="spot-amt"></span><span class="spot-num">${i + 1}</span></button><div class="seat-name"></div>`;
+        el.innerHTML = `<div class="hands"></div><button class="spot"><span class="spot-ring"></span><span class="stack"></span><span class="spot-num">${i + 1}</span></button><div class="upright"><span class="spot-amt"></span><div class="seat-name"></div></div>`;
         el.querySelector('.spot').onclick = () => onSpot(i);
         wrap.appendChild(el);
       }
@@ -355,14 +377,17 @@
       const hands = el.querySelector('.hands');
       if (!s) {
         name.textContent = '';
-        amt.textContent = mine === -1 ? 'SIT' : '';
+        amt.textContent = mine === -1 ? 'Sit here' : '';
         hands.innerHTML = '';
+        drawStack(el.querySelector('.stack'), 0);
+        el.querySelector('.spot').classList.remove('has-bet');
         return;
       }
       name.textContent = s.name + (s.leaving ? ' (leaving)' : '');
       const totalBet = s.bet + s.hands.reduce((a, h) => a + h.bet, 0);
-      amt.textContent = totalBet ? fmt(totalBet, cfg.currency) : i === mine && state.phase === 'BETTING' ? 'BET' : '';
+      amt.textContent = totalBet ? fmt(totalBet, cfg.currency) : i === mine && state.phase === 'BETTING' ? 'Tap to bet' : '';
       el.querySelector('.spot').classList.toggle('has-bet', totalBet > 0);
+      drawStack(el.querySelector('.stack'), totalBet);
 
       // hands
       if (hands.children.length !== s.hands.length) hands.innerHTML = '';
@@ -386,6 +411,34 @@
         res.className = 'result ' + (h.result || '');
       });
     });
+  }
+
+  // Chips stacked in 3D on the tilted felt.
+  function drawStack(box, minorAmount) {
+    const key = String(minorAmount);
+    if (box.dataset.k === key) return;
+    box.dataset.k = key;
+    box.innerHTML = '';
+    if (!minorAmount) return;
+    const major = minorAmount / 10 ** cfg.currency.decimals;
+    toChips(major, cfg.chips).forEach((c, k) => {
+      const ch = chipEl(c, cfg.chips, 'in-stack');
+      ch.style.transform = `translateZ(${k * 3.2}px)`;
+      box.appendChild(ch);
+    });
+  }
+
+  function floatAmount(net, bj) {
+    const seat = $('seats').children[mySeatIdx()];
+    if (!seat) return;
+    const f = document.createElement('div');
+    f.className = 'float ' + (net > 0 ? 'up' : net < 0 ? 'down' : 'even') + (bj ? ' bj' : '');
+    f.textContent = bj ? 'Blackjack  +' + fmt(net, cfg.currency) : net > 0 ? '+' + fmt(net, cfg.currency) : net < 0 ? '−' + fmt(-net, cfg.currency) : 'Push';
+    const r = seat.getBoundingClientRect();
+    f.style.left = r.left + r.width / 2 + 'px';
+    f.style.top = r.top - 30 + 'px';
+    document.body.appendChild(f);
+    setTimeout(() => f.remove(), 2600);
   }
 
   function onSpot(i) {
@@ -425,6 +478,7 @@
   }
 
   // ---------- countdown ----------
+  let lastTick = 0;
   function tick() {
     const ring = $('ringFg');
     const C = 2 * Math.PI * 19;
@@ -436,6 +490,10 @@
       ring.style.strokeDashoffset = C * (1 - frac);
       ring.classList.toggle('low', left < 5);
       $('ringText').textContent = Math.ceil(left);
+      const sec = Math.ceil(left);
+      const mineNow = (state.timer.kind === 'decision' && actions.length) || (state.timer.kind === 'betting' && mySeatIdx() !== -1);
+      if (mineNow && sec <= 5 && sec > 0 && sec !== lastTick) sfx.tick();
+      lastTick = sec;
       dt.textContent = Math.ceil(left);
       dt.style.setProperty('--p', frac);
     } else {
@@ -481,6 +539,14 @@
     });
   };
   $('chatToggle').onclick = () => $('chat').classList.toggle('open');
+  // Chat floats over the video, above the felt, so opening it never moves the table.
+  const placeChat = () => {
+    const top = $('tableWrap').getBoundingClientRect().top;
+    document.documentElement.style.setProperty('--felt-top', Math.round(top) + 'px');
+  };
+  new ResizeObserver(placeChat).observe(document.body);
+  window.addEventListener('resize', placeChat);
+  setTimeout(placeChat, 300);
   $('chatClose').onclick = () => $('chat').classList.remove('open');
   if (window.innerWidth < 900) $('chat').classList.remove('open');
 

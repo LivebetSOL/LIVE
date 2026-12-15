@@ -35,3 +35,5 @@ h3 { margin: 14px 0 8px; font-size: 12px; letter-spacing: .12em; text-transform:
 #pin { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #ffffff22; background: #0008; color: var(--text); font-size: 18px; text-align: center; margin-top: 8px; }
 /* Narrow panel: stack the columns */
 @media (max-width: 800px) { .d-main { grid-template-columns: 1fr; } .d-head { padding-right: 56px; } }
+.dealer .hand .value-badge, .dealer .hand .result { transform: none; }
+.dealer .card { translate: none; }
