@@ -31,7 +31,7 @@ Run the tests with `npm test`.
 | Token gate | `server/solana.js`, `server/players.js` | Checks the player's wallet holds `MIN_TOKEN_BALANCE` of `TOKEN_MINT` before they can sit or Bet Behind. Phantom users: the sign-in wallet. Username accounts: the wallet they deposit from (proven by their first deposit) |
 | Accounts | `server/auth.js` | Phantom sign-in, or username + password (scrypt). No email, no recovery. Guests watch and chat only |
 | Profiles and holder perks | `server/players.js`, `public/profile.js` | Avatar, name, stats; tier badges on seats and in chat, VIP seat, optional cashback per tier |
-| Free-bet drops | `server/drops.js` | Random free bets for seated holders. Bet-only money: wins pay the winnings, the free stake is never paid out. Settings and "drop now" on `/admin` |
+| Free-bet drops | `server/drops.js` | Free bets for seated holders ($0.50 to $25), paid from a share of creator-fee income and spread over busy hours. Bet-only money: wins pay the winnings, the free stake is never paid out. Settings and manual drops to a chosen seat on `/admin` |
 | Cashier | `server/payments.js`, `server/swap.js`, `server/solanaTx.js`, `public/wallet.js`, `public/admin.html` | SOL and USDC deposits to personal addresses, SOL swapped to USDC (Jupiter), withdrawals in USDC or SOL to the player's own wallet, admin approval above a threshold |
 | Bankroll limits | `server/bankroll.js`, `public/risk.js`, `server/sweep.js` | Max bet and round cap from the house wallet each round, risk estimate on the admin page, creator-fee sweep |
 | Player protection | `server/compliance.js` | Deposit and loss limits, breaks, age confirmation, reality checks; geo-blocking and KYC hooks (off) |

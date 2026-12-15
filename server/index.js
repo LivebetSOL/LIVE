@@ -117,10 +117,21 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
   const drops = new Drops({
     db, ledger, config: cfg, table, players,
     priceUsd: () => null, // drops are in dollars
+    // Creator-fee income of the last 24 h in USDC: fees swapped in the bankroll wallet (on devnet, where
+    // nothing is swapped, confirmed sweeps valued at the last SOL price).
+    feeIncome24h: () => {
+      if (!real) return 0;
+      const since = Date.now() - 86_400_000;
+      const swapped = db.prepare("SELECT COALESCE(SUM(usdc), 0) s FROM conversions WHERE wallet = 'bankroll' AND status = 'done' AND created_at >= ?").get(since).s;
+      if (payments.swapper.mode === 'jupiter') return swapped;
+      const lamports = db.prepare("SELECT COALESCE(SUM(lamports), 0) s FROM sweeps WHERE status = 'confirmed' AND created_at >= ?").get(since).s;
+      return swapped + Math.floor((lamports / 1e9) * (payments.swapper.cached?.usd || 0) * 1e6);
+    },
+    bankroll: () => (dynamic ? bankroll.limits()?.bankroll ?? null : null),
     onDrop: (d) => {
       pushBalance(d.userId);
-      io.emit('drop', { userId: d.userId, name: d.name, amount: d.amount });
-      const msg = chat.post({ id: 0, name: 'Free bet drop' }, `${d.name} just got a free bet of ${fmtMinor(d.amount)} 🎁`, { role: 'system' });
+      io.emit('drop', { userId: d.userId, name: d.name, amount: d.amount, big: d.big });
+      const msg = chat.post({ id: 0, name: 'Free bet drop' }, d.big ? `💥 BIG DROP: ${d.name} just got a free bet of ${fmtMinor(d.amount)}!` : `${d.name} just got a free bet of ${fmtMinor(d.amount)} 🎁`, { role: 'system' });
       io.emit('chat', msg);
       dealerNs.emit('chat', msg);
     },
@@ -330,6 +341,7 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
   app.get('/api/admin/drops', api((req) => (admin(req), drops.status())));
   app.post('/api/admin/drops', api((req, b) => (admin(req), drops.saveSettings(b))));
   app.post('/api/admin/drops/now', api((req) => (admin(req), { result: drops.dropNow(), ...drops.status() })));
+  app.post('/api/admin/drops/manual', api((req, b) => (admin(req), { result: drops.dropManual(b.seat, b.usd), ...drops.status() })));
 
   if (dynamic) {
     bankroll.refresh();

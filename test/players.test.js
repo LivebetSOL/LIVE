@@ -200,15 +200,17 @@ function tableSetup(seed = 0.1) {
   return { ...env, table, u, drops };
 }
 
-test('free-bet drop goes to a seated holder, within the daily budget and tier rule', () => {
+test('drops: budget from fee income, fixed sizes, only while enough holders sit, manual drops', () => {
   const { drops, ledger, u, players, auth, table } = tableSetup();
-  drops.saveSettings({ amountUsd: 5, dailyBudgetUsd: 12, minTier: '' });
+  // play table: no fee income, so only the fixed budget
+  drops.saveSettings({ fixedDailyUsd: 3, feePct: 20, minHolders: 1, minTier: '' });
   const d = drops.dropNow();
   assert.equal(d.userId, u.id);
-  assert.equal(ledger.balance(u.id, 'PLAY_BONUS'), 500);
-  drops.dropNow();
+  assert.ok([50, 100, 200].includes(d.amount)); // $0.50, $1 or $2 fit the $3 budget
+  for (let i = 0; i < 10; i++) drops.dropNow();
+  assert.ok(drops.droppedSince(0) <= 300);
   assert.equal(drops.dropNow().skipped, 'daily budget used');
-  drops.saveSettings({ dailyBudgetUsd: 100, minTier: 'Gold' });
+  drops.saveSettings({ fixedDailyUsd: 100, minTier: 'Gold' });
   assert.equal(drops.dropNow().skipped, 'no eligible players');
   // A watcher who is not seated never gets one, even as Gold.
   const w = auth.register('watcher', 'password').user;
@@ -217,12 +219,41 @@ test('free-bet drop goes to a seated holder, within the daily budget and tier ru
   table.sit({ ...w, tier: 'Gold' }, 2);
   assert.equal(drops.dropNow().userId, w.id);
   assert.throws(() => drops.saveSettings({ minTier: 'Platinum' }), /No such tier/);
+  // manual: any seat, any size
+  const before = ledger.balance(u.id, 'PLAY_BONUS');
+  assert.equal(drops.dropManual(0, 7).amount, 700);
+  assert.equal(ledger.balance(u.id, 'PLAY_BONUS'), before + 700);
+  assert.throws(() => drops.dropManual(5, 1), /Nobody is sitting/);
+});
+
+test('drop pace: more fee income means bigger drops, then more of them; quiet tables wait', () => {
+  const { drops, table, players, auth } = tableSetup();
+  let fee = 50e2; // $50 of fees a day (play table: cents)
+  drops.feeIncome24h = () => fee;
+  drops.saveSettings({ fixedDailyUsd: 0, feePct: 20, dropsPerDay: 20, openHoursPerDay: 8, minHolders: 2 });
+  assert.equal(drops.typicalUsd(), 0.5); // $10 budget -> 50-cent drops
+  fee = 500e2;
+  assert.equal(drops.typicalUsd(), 5); // $100 -> $5 drops, one every 24 min of busy table
+  assert.equal(Math.round(drops.averageGap() / 60_000), 24);
+  fee = 2000e2;
+  assert.equal(drops.typicalUsd(), 5); // size stops at $5, frequency goes up
+  assert.equal(Math.round(drops.averageGap() / 60_000), 6);
+  // only one holder seated: no drop however long it waits
+  let t = 1e12;
+  drops.now = () => t;
+  drops.tick();
+  t += 3_600_000; drops.tick();
+  assert.equal(drops.droppedSince(0), 0);
+  const v = auth.register('second', 'password').user;
+  players.cache.set(v.id, { at: Date.now(), wallet: 'z', info: { ok: true, tier: 'Holder' } });
+  table.sit({ ...v, tier: 'Holder' }, 3);
+  for (let i = 0; i < 40; i++) { t += 60_000; drops.tick(); }
+  assert.ok(drops.droppedSince(0) > 0);
 });
 
 test('a free bet pays only its winnings; a push returns it as free-bet money; it cannot be withdrawn as real money', () => {
   const { drops, ledger, u, table } = tableSetup();
-  drops.saveSettings({ amountUsd: 5, dailyBudgetUsd: 100 });
-  drops.dropNow();
+  drops.dropManual(0, 5);
   const real0 = ledger.balance(u.id, 'PLAY');
   table.setBet(u.id, 700); // 5.00 free + 2.00 real
   assert.equal(ledger.balance(u.id, 'PLAY_BONUS'), 0);
@@ -242,7 +273,7 @@ test('a free bet pays only its winnings; a push returns it as free-bet money; it
   assert.equal(ledger.balance(u.id, 'PLAY_BONUS'), 0);
 
   // Push: the free stake goes back to the free-bet balance.
-  drops.dropNow();
+  drops.dropManual(0, 5);
   table.startBetting();
   table.setBet(u.id, 500);
   table.closeBetting();

@@ -29,7 +29,7 @@
   ];
   const playerBalances = 44 * USD;
   const owed = () => playerBalances + withdrawals.filter((w) => ['review', 'queued'].includes(w.status)).reduce((a, w) => a + w.amount, 0);
-  const conversions = [12.1, 22.2, 16.15]; // creator fees swapped to USDC in the last 24 h
+  const conversions = [182.4, 211.9, 127.3]; // creator fees swapped to USDC in the last 24 h (~$520)
   const inflow = () => Math.floor((conversions.reduce((a, x) => a + x, 0) * USD) / 24);
 
   function limits() {
@@ -43,13 +43,25 @@
   }
 
   const holding = { minPct: 0.1, tiers: [{ name: 'Holder', pct: 0.1, cashbackPct: 0 }, { name: 'Silver', pct: 0.25, cashbackPct: 0 }, { name: 'Gold', pct: 0.5, cashbackPct: 0 }, { name: 'Diamond', pct: 1, cashbackPct: 0 }] };
+  // Drops: budget = 20% of the last 24 h of creator fees (the sample fees above), sizes $0.50-$25.
   const drops = {
-    settings: { enabled: true, amountUsd: 5, everyMinutes: 30, dailyBudgetUsd: 50, minTier: '' },
-    tiers: ['Holder', 'Silver', 'Gold', 'Diamond'], currency: 'USDC', droppedToday: 0, budgetMinor: 0, outstanding: 0,
-    eligibleNow: ['solwhale', 'mika', 'degen_42'], nextAt: Date.now() + 17 * 60000,
-    recent: [{ at: Date.now() - 41 * 60000, name: 'mika', amount: 5e6 }, { at: Date.now() - 95 * 60000, name: 'solwhale', amount: 5e6 }],
+    settings: { enabled: true, feePct: 20, fixedDailyUsd: 0, bankrollCapPct: 0, dropsPerDay: 20, sizesUsd: [0.5, 1, 2, 5, 10, 25], bigChancePct: 5, openHoursPerDay: 8, minHolders: 2, minTier: '' },
+    tiers: ['Holder', 'Silver', 'Gold', 'Diamond'], currency: 'USDC', open: true,
+    eligibleNow: ['solwhale', 'mika', 'degen_42'], outstanding: 3e6,
+    seats: [{ seat: 1, name: 'solwhale', tier: 'Diamond' }, { seat: 4, name: 'mika', tier: 'Silver' }, { seat: 6, name: 'degen_42', tier: 'Holder' }],
+    recent: [{ at: now - 0.3 * H, name: 'mika', amount: 2e6 }, { at: now - 0.8 * H, name: 'degen_42', amount: 1e6 }, { at: now - 1.4 * H, name: 'solwhale', amount: 10e6 }, { at: now - 2 * H, name: 'mika', amount: 0.5e6 }],
   };
-  drops.droppedToday = drops.outstanding = 10e6;
+  function dropStatus() {
+    const st = drops.settings;
+    const fee = conversions.reduce((a, x) => a + x, 0) * USD;
+    const budget = Math.floor((fee * st.feePct) / 100) + st.fixedDailyUsd * USD;
+    const z = st.sizesUsd;
+    const typ = Math.min(Math.max(budget / USD / st.dropsPerDay, z[0]), z[Math.max(0, z.length - 3)]);
+    const perDay = budget / USD / typ;
+    const dropped = drops.recent.reduce((a, x) => a + x.amount, 0);
+    const avg = perDay >= 1 ? (st.openHoursPerDay * 60) / perDay : null;
+    return { ...drops, feeIncome24h: fee, budgetMinor: budget, droppedToday: dropped, budgetLeft: Math.max(0, budget - dropped), typicalUsd: +typ.toFixed(2), dropsPerDay: Math.floor(perDay), averageMinutes: avg && Math.round(avg), nextAt: avg ? Date.now() + 0.6 * avg * 60000 : null };
+  }
   const ok = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   const realFetch = window.fetch.bind(window);
   window.fetch = async (url, opts = {}) => {
@@ -69,17 +81,19 @@
       return ok(holding);
     }
     if (u.includes('/api/admin/drops')) {
-      if (u.endsWith('/now')) {
-        const pick = ['solwhale', 'mika', 'degen_42'][Math.floor(Math.random() * 3)];
-        const amt = Math.round(drops.settings.amountUsd * USD);
-        drops.recent.unshift({ at: Date.now(), name: pick, amount: amt });
-        drops.droppedToday += amt;
-        drops.outstanding += amt;
-        return ok({ result: { name: pick, amount: amt }, ...drops });
+      const give = (name, amt) => { drops.recent.unshift({ at: Date.now(), name, amount: amt }); drops.outstanding += amt; return { name, amount: amt }; };
+      if (u.endsWith('/now')) return ok({ result: give(['solwhale', 'mika', 'degen_42'][Math.floor(Math.random() * 3)], [0.5, 1, 2, 2, 5][Math.floor(Math.random() * 5)] * USD), ...dropStatus() });
+      if (u.endsWith('/manual')) {
+        const seat = drops.seats.find((x) => x.seat === Number(body.seat));
+        if (!seat) return new Response(JSON.stringify({ error: 'Nobody is sitting in that seat.' }), { status: 400 });
+        return ok({ result: give(seat.name, Math.round(Number(body.usd) * USD)), ...dropStatus() });
       }
-      if (opts.method === 'POST') Object.assign(drops.settings, body);
-      drops.budgetMinor = Math.round(drops.settings.dailyBudgetUsd * USD);
-      return ok(drops);
+      if (opts.method === 'POST') {
+        const { sizesUsd, ...rest } = body;
+        Object.assign(drops.settings, rest);
+        if (sizesUsd !== undefined) drops.settings.sizesUsd = String(sizesUsd).split(',').map(Number).filter((x) => x > 0).sort((a, b) => a - b);
+      }
+      return ok(dropStatus());
     }
     const m = u.match(/withdrawals\/(\d+)\/(approve|reject)$/);
     if (m) {

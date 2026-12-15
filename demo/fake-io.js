@@ -302,10 +302,15 @@ window.__fakeIo = window.io;
 // ---- free-bet drops (the server picks a random seated holder; the preview drops on you soon after you sit) ----
 let dropTimer = null;
 function giveDrop(u) {
-  ledger.credit(u.id, 'USDC_BONUS', 5e6);
+  // sizes like the server's: mostly small, now and then a big one
+  const r = Math.random();
+  const usd = r < 0.05 ? [10, 25][Math.floor(Math.random() * 2)] : r < 0.3 ? 5 : [0.5, 1, 1, 2, 2][Math.floor(Math.random() * 5)];
+  const amount = usd * 1e6;
+  ledger.credit(u.id, 'USDC_BONUS', amount);
   toUser(u.id, 'event', { type: 'balance', balance: ledger.balance(u.id, 'USDC'), bonus: ledger.balance(u.id, 'USDC_BONUS') });
-  broadcast('drop', { userId: u.id, name: u.name, amount: 5e6 });
-  broadcast('chat', chat.post({ id: 0, name: 'Free bet drop' }, `${u.name} just got a free bet of $5.00 🎁`, { role: 'system' }));
+  broadcast('drop', { userId: u.id, name: u.name, amount, big: usd >= 10 });
+  const txt = '$' + usd.toFixed(2);
+  broadcast('chat', chat.post({ id: 0, name: 'Free bet drop' }, usd >= 10 ? `💥 BIG DROP: ${u.name} just got a free bet of ${txt}!` : `${u.name} just got a free bet of ${txt} 🎁`, { role: 'system' }));
 }
 function scheduleDrop(u) {
   if (dropTimer) return;
