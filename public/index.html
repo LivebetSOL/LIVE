@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Live Blackjack</title>
+  <meta name="claude:search" content="A live-dealer blackjack table preview with seven seats, a chip tray, betting and decision timers, Hit, Stand, Double and Split buttons, table chat and a dealer console. The game runs in the browser with free chips and a few bot players. Dark teal felt with gold trim, similar to online live casino blackjack." />
   <link rel="stylesheet" href="/table.css" />
 </head>
 <body>
@@ -27,6 +28,7 @@
       <div class="brand"><span class="brand-mark">♠</span><span id="brandName">LIVEBET</span><span class="table-name" id="tableName"></span></div>
       <div class="top-right">
         <button id="walletBtn" class="pill">Connect Phantom</button>
+        <button id="dealerBtn" class="pill hidden">Dealer console</button>
         <button id="chatToggle" class="pill">Chat</button>
       </div>
     </header>
@@ -104,6 +106,9 @@
     </aside>
 
     <div id="toast"></div>
+
+    <!-- Preview build only: the dealer console in a side panel -->
+    <div id="dealerPanel" class="hidden"><button id="dealerClose" title="Close">×</button><iframe id="dealerFrame" title="Dealer console"></iframe></div>
 
     <!-- Sign-in -->
     <div id="login" class="modal hidden">

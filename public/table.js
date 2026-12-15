@@ -3,6 +3,11 @@
   const { cardEl, fmt, handLabel, b58encode, playWhep } = window.BJ;
   const $ = (id) => document.getElementById(id);
   const socket = io();
+  const store = {
+    get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+    del: (k) => { try { localStorage.removeItem(k); } catch {} },
+  };
 
   let cfg = null;
   let state = null;
@@ -27,8 +32,19 @@
       ? `Seats are for holders of the table token (at least ${c.minTokenBalance}). Anyone can watch and chat.`
       : 'Free-chip demo table. Connect a wallet or play as a guest.';
     $('guestBox').style.display = c.allowGuests && !c.gateEnabled ? '' : 'none';
+    if (c.demo) {
+      $('dealerBtn').classList.remove('hidden');
+      document.querySelector('.ph-sub').textContent = 'Preview build: the game runs in your browser with free chips and three demo bots. Open the dealer console to deal cards by hand.';
+    }
     tryResume();
   });
+
+  $('dealerBtn').onclick = () => {
+    const p = $('dealerPanel');
+    if (!$('dealerFrame').src) $('dealerFrame').src = 'dealer.html';
+    p.classList.toggle('hidden');
+  };
+  $('dealerClose').onclick = () => $('dealerPanel').classList.add('hidden');
 
   socket.on('state', (s) => {
     clockOffset = s.serverNow - Date.now();
@@ -61,7 +77,7 @@
   socket.on('disconnect', () => setPhaseLabel('RECONNECTING'));
 
   function tryResume() {
-    const token = localStorage.getItem('bj_token');
+    const token = store.get('bj_token');
     if (!token) return showLogin();
     socket.emit('auth', { token }, (r) => {
       if (r.ok) {
@@ -69,7 +85,7 @@
         hideLogin();
         renderAll();
       } else {
-        localStorage.removeItem('bj_token');
+        store.del('bj_token');
         showLogin();
       }
     });
@@ -89,7 +105,7 @@
   $('loginGuest').onclick = () => {
     socket.emit('guest', { name: $('guestName').value }, (r) => {
       if (!r.ok) return ($('loginErr').textContent = r.error);
-      localStorage.setItem('bj_token', r.token);
+      store.set('bj_token', r.token);
       me = r;
       hideLogin();
       renderAll();
@@ -97,6 +113,10 @@
   };
 
   async function connectPhantom() {
+    if (cfg?.demo) {
+      $('loginErr').textContent = 'Wallet sign-in works once this runs on your own server. The preview uses free chips.';
+      return toast('Wallet sign-in works on your own server. This preview uses free chips.');
+    }
     const provider = window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null);
     if (!provider) {
       window.open('https://phantom.app/', '_blank', 'noopener');
@@ -115,7 +135,7 @@
       });
       const j = await res.json();
       if (!res.ok) throw new Error(j.error);
-      localStorage.setItem('bj_token', j.token);
+      store.set('bj_token', j.token);
       tryResume();
     } catch (e) {
       $('loginErr').textContent = e.message || 'Wallet sign-in cancelled.';
@@ -126,7 +146,7 @@
   $('walletBtn').onclick = () => {
     if (me && !me.user.guest) {
       if (confirmLike('Sign out of this wallet?')) {
-        localStorage.removeItem('bj_token');
+        store.del('bj_token');
         location.reload();
       }
     } else connectPhantom();

@@ -33,3 +33,5 @@ h3 { margin: 14px 0 8px; font-size: 12px; letter-spacing: .12em; text-transform:
 #dChatForm input { flex: 1; background: #0008; border: 1px solid #ffffff22; color: var(--text); border-radius: 8px; padding: 8px; }
 #dChatForm button { background: var(--gold); color: var(--ink); border: 0; border-radius: 8px; padding: 0 12px; font-weight: 700; }
 #pin { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #ffffff22; background: #0008; color: var(--text); font-size: 18px; text-align: center; margin-top: 8px; }
+/* Narrow panel: stack the columns */
+@media (max-width: 800px) { .d-main { grid-template-columns: 1fr; } .d-head { padding-right: 56px; } }

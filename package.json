@@ -5,11 +5,14 @@
   "description": "Live-dealer blackjack table: server-authoritative engine, dealer console, chat, Phantom wallet token gate, play-money ledger.",
   "type": "module",
   "main": "server/index.js",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node --no-warnings server/index.js",
     "dev": "node --no-warnings --watch server/index.js",
-    "test": "node --no-warnings --test test/*.test.js"
+    "test": "node --no-warnings --test test/*.test.js",
+    "demo": "sh demo/build.sh"
   },
   "dependencies": {
     "bs58": "^6.0.0",

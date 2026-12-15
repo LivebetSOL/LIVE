@@ -9,7 +9,10 @@
   let state = null;
   let clockOffset = 0;
 
-  $('pin').value = sessionStorage.getItem('dealer_pin') || '';
+  let saved = '';
+  try { saved = sessionStorage.getItem('dealer_pin') || ''; } catch {}
+  if (!saved && window.parent !== window && window.parent.__fakeIo) saved = '1234'; // preview build
+  $('pin').value = saved;
   $('pinForm').onsubmit = (e) => {
     e.preventDefault();
     connect($('pin').value);
@@ -24,7 +27,7 @@
       $('pinScreen').classList.remove('hidden');
     });
     socket.on('connect', () => {
-      sessionStorage.setItem('dealer_pin', pin);
+      try { sessionStorage.setItem('dealer_pin', pin); } catch {}
       $('pinScreen').classList.add('hidden');
       $('console').classList.remove('hidden');
     });
