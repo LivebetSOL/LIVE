@@ -128,6 +128,11 @@ export class Table {
     if (!(seatIdx >= 0 && seatIdx < SEAT_COUNT)) throw new Error('No such seat.');
     if (this.seats[seatIdx]) throw new Error('That seat is taken.');
     if (this.seatOf(user.id) !== -1) throw new Error('You already have a seat.');
+    // Seated players can't bet behind: a Bet Behind is returned when its owner sits down.
+    if (this.behind.some((b) => b.userId === user.id)) {
+      if (this.phase !== 'BETTING') throw new Error('Your Bet Behind is still in play. Take a seat after this round.');
+      this._refundBehind((b) => b.userId === user.id, 'You took a seat, so your Bet Behind was returned.');
+    }
     this.seats[seatIdx] = { userId: user.id, name: user.name, holder: !!user.tier, tier: user.tier || null, avatar: user.avatar || null, bet: 0, lastBet: 0, hands: [], leaving: false };
     if (this.phase === 'IDLE') this.startBetting();
     this._changed();
@@ -236,6 +241,7 @@ export class Table {
     const seat = this.seats[seatIdx];
     if (!seat || seat.leaving) throw new Error('Nobody is sitting there.');
     if (seat.userId === user.id) throw new Error('That is your own seat.');
+    if (this.seatOf(user.id) !== -1) throw new Error('Players with a seat can\'t bet behind.');
     this._checkAmount(amount);
     let b = this.behind.find((x) => x.seat === seatIdx && x.userId === user.id);
     const delta = amount - (b ? b.amount : 0);

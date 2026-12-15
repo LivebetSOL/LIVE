@@ -578,7 +578,7 @@
       const el = wrap.children[i];
       const behind = (state.behind || []).filter((b) => b.seat === i);
       const mineB = me && behind.find((b) => b.userId === me.user.id);
-      const canBB = !!(s && me && i !== mine && state.phase === 'BETTING' && !s.leaving);
+      const canBB = !!(s && me && mine === -1 && state.phase === 'BETTING' && !s.leaving); // seated players can't bet behind
       el.classList.toggle('can-bb', canBB);
       el.querySelector('.bb').textContent = mineB ? `Behind ${fmt(mineB.amount, cfg.currency)} +` : '+ Bet behind';
       el.querySelector('.bb-x').style.display = mineB && state.phase === 'BETTING' ? '' : 'none';

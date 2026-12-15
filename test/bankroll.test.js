@@ -26,6 +26,19 @@ function playTable(extra = {}) {
   return { db, ledger, table, a, b, c };
 }
 
+test('seated players cannot bet behind; sitting down returns a Bet Behind', () => {
+  const { table, ledger, a, b } = playTable();
+  table.sit(a, 0);
+  table.sit(b, 2);
+  assert.throws(() => table.betBehind(b, 0, 100), /with a seat/);
+  table.leave(b.id);
+  const before = ledger.balance(b.id, 'PLAY');
+  table.betBehind(b, 0, 300);
+  table.sit(b, 2);
+  assert.equal(ledger.balance(b.id, 'PLAY'), before);
+  assert.equal(table.behind.length, 0);
+});
+
 test('Bet Behind follows the first hand, ignores doubles, pays blackjack 3:2', () => {
   const { table, ledger, a, b, c } = playTable();
   table.sit(a, 0);
