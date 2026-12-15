@@ -11,14 +11,20 @@ import { Table } from './table.js';
 import { Chat } from './chat.js';
 import { passesGate } from './solana.js';
 import { CURRENCIES } from './currencies.js';
+import { Compliance } from './compliance.js';
+import { Payments } from './payments.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function createServer(cfg = config) {
+export function createServer(cfg = config, { rpc } = {}) {
   const db = openDb(cfg.dbPath);
   const ledger = new Ledger(db);
   const auth = new Auth(db, ledger);
   const chat = new Chat({ db, config: cfg });
+  const real = !!CURRENCIES[cfg.currency]?.real;
+  const compliance = new Compliance({ db, config: cfg, currency: cfg.currency });
+  const payments = new Payments({ db, ledger, compliance, config: cfg, rpc, onBalance: (uid) => pushBalance(uid) });
+  const countryByUser = new Map(); // last seen country per user (only used when geo-blocking is on)
 
   const app = express();
   app.use(express.json({ limit: '16kb' }));
@@ -38,7 +44,12 @@ export function createServer(cfg = config) {
     onEvent: (userId, ev) => {
       for (const s of socketsByUser.get(userId) || []) s.emit('event', ev);
     },
+    guard: real ? (userId, extra) => compliance.checkStake(userId, extra, countryByUser.get(userId)) : null,
   });
+  function pushBalance(userId) {
+    const balance = ledger.balance(userId, cfg.currency);
+    for (const s of socketsByUser.get(userId) || []) s.emit('event', { type: 'balance', balance });
+  }
 
   // Coalesce bursts of changes into one broadcast per tick.
   let pendingBroadcast = false;
@@ -73,6 +84,8 @@ export function createServer(cfg = config) {
       streamHlsUrl: cfg.streamHlsUrl,
       decisionSeconds: cfg.decisionSeconds,
       bettingSeconds: cfg.bettingSeconds,
+      real,
+      payments: real ? { ...payments.info(), enabled: payments.enabled, minAge: cfg.minAge, limitIncreaseDelayHours: cfg.limitIncreaseDelayHours } : null,
     };
   }
 
@@ -98,6 +111,84 @@ export function createServer(cfg = config) {
     }
   });
 
+  // ---------- wallet (real money) ----------
+  const sessionUser = (req) => {
+    const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    const u = auth.userBySession(token);
+    if (!u) throw Object.assign(new Error('Sign in first.'), { status: 401 });
+    if (!real) throw Object.assign(new Error('This table uses free chips.'), { status: 400 });
+    countryByUser.set(u.id, compliance.countryFrom(req.headers));
+    return u;
+  };
+  const api = (fn) => async (req, res) => {
+    try {
+      res.json((await fn(req, req.body || {})) ?? { ok: true });
+    } catch (e) {
+      res.status(e.status || 400).json({ error: e.message });
+    }
+  };
+  const busy = new Set(); // one slow wallet call per player at a time
+  const once = (u, fn) => {
+    if (busy.has(u.id)) throw new Error('Still working on your last request.');
+    busy.add(u.id);
+    return Promise.resolve().then(fn).finally(() => busy.delete(u.id));
+  };
+
+  app.get('/api/wallet', api((req) => {
+    const u = sessionUser(req);
+    return { ...payments.info(), wallet: u.wallet, balance: ledger.balance(u.id, cfg.currency), limits: compliance.limits(u.id), ...payments.history(u.id) };
+  }));
+  app.post('/api/deposit/prepare', api((req, b) => {
+    const u = sessionUser(req);
+    return payments.prepareDeposit(u, b.amount, countryByUser.get(u.id));
+  }));
+  app.post('/api/deposit/confirm', api((req, b) => {
+    const u = sessionUser(req);
+    return once(u, () => payments.confirmDeposit(u, String(b.signature || '')));
+  }));
+  app.post('/api/withdraw', api((req, b) => {
+    const u = sessionUser(req);
+    if (table.seatOf(u.id) !== -1 && table.phase !== 'IDLE' && table.phase !== 'BETTING') throw new Error('Wait for the round to finish.');
+    return payments.requestWithdrawal(u, b.amount);
+  }));
+  app.post('/api/limits', api((req, b) => compliance.setLimits(sessionUser(req).id, b)));
+  app.post('/api/break', api((req, b) => {
+    const u = sessionUser(req);
+    const until = compliance.exclude(u.id, Number(b.hours) * 3_600_000);
+    if (table.seatOf(u.id) !== -1) table.leave(u.id);
+    return { until };
+  }));
+  app.post('/api/confirm-age', api((req) => (compliance.confirmAge(sessionUser(req).id), { ok: true })));
+
+  // ---------- admin (ADMIN_TOKEN) ----------
+  const admin = (req) => {
+    if (!cfg.adminToken || req.headers['x-admin-token'] !== cfg.adminToken) throw Object.assign(new Error('Not allowed.'), { status: 403 });
+  };
+  app.get('/api/admin/overview', api(async (req) => {
+    admin(req);
+    return {
+      house: await payments.houseStatus().catch((e) => ({ ...payments.info(), error: e.message })),
+      withdrawals: db.prepare('SELECT w.*, u.name FROM withdrawals w JOIN users u ON u.id = w.user_id ORDER BY (w.status = \'review\') DESC, w.id DESC LIMIT 50').all(),
+      deposits: db.prepare('SELECT d.*, u.name FROM deposits d LEFT JOIN users u ON u.id = d.user_id ORDER BY d.id DESC LIMIT 50').all(),
+    };
+  }));
+  app.post('/api/admin/withdrawals/:id/approve', api((req) => (admin(req), payments.approve(Number(req.params.id)), { ok: true })));
+  app.post('/api/admin/withdrawals/:id/reject', api((req, b) => (admin(req), payments.reject(Number(req.params.id), b.note), { ok: true })));
+  // KYC hook: a verification provider's webhook (or the admin) would set the level here.
+  app.post('/api/admin/kyc', api((req, b) => {
+    admin(req);
+    compliance.row(Number(b.userId));
+    db.prepare('UPDATE player_limits SET kyc_level = ? WHERE user_id = ?').run(Number(b.level) || 0, Number(b.userId));
+    compliance.audit(Number(b.userId), 'kyc-level', { level: Number(b.level) || 0 });
+  }));
+
+  if (real && payments.enabled && !rpc) {
+    const scan = setInterval(() => payments.scan().catch((e) => console.warn('deposit scan:', e.message)), cfg.depositScanSeconds * 1000);
+    const pay = setInterval(() => payments.processWithdrawals().catch((e) => console.warn('withdrawals:', e.message)), 20_000);
+    scan.unref();
+    pay.unref();
+  }
+
   app.get('/api/rounds', (_req, res) => {
     res.json(db.prepare("SELECT id, started_at, ended_at, status, dealer_cards FROM rounds WHERE status IN ('settled','void') ORDER BY id DESC LIMIT 50").all());
   });
@@ -118,6 +209,12 @@ export function createServer(cfg = config) {
       user = u;
       if (!socketsByUser.has(u.id)) socketsByUser.set(u.id, new Set());
       socketsByUser.get(u.id).add(socket);
+      countryByUser.set(u.id, compliance.countryFrom(socket.handshake.headers));
+      if (real && cfg.realityCheckMinutes > 0 && !socket.data.reality) {
+        const started = Date.now();
+        socket.data.reality = setInterval(() => socket.emit('event', { type: 'reality', minutes: Math.round((Date.now() - started) / 60000) }), cfg.realityCheckMinutes * 60000);
+        socket.data.reality.unref?.();
+      }
       return me();
     };
     const me = () => ({
@@ -155,6 +252,10 @@ export function createServer(cfg = config) {
       reply(ack, async () => {
         need();
         if (user.is_guest && (cfg.gateEnabled || !cfg.allowGuests)) throw new Error('Connect a wallet that holds the token to sit.');
+        if (real) {
+          if (user.is_guest) throw new Error('Connect your Phantom wallet to play with SOL.');
+          compliance.canPlay(user.id, countryByUser.get(user.id));
+        }
         if (!user.is_guest) {
           const gate = await passesGate(user.wallet);
           if (!gate.ok) throw new Error(gate.reason);
@@ -179,6 +280,7 @@ export function createServer(cfg = config) {
     );
 
     socket.on('disconnect', () => {
+      clearInterval(socket.data.reality);
       if (!user) return;
       const set = socketsByUser.get(user.id);
       set?.delete(socket);
@@ -235,7 +337,7 @@ export function createServer(cfg = config) {
     );
   });
 
-  return { app, server, io, table, db, ledger };
+  return { app, server, io, table, db, ledger, payments, compliance };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -245,5 +347,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(`  Player table:   http://localhost:${config.port}/`);
     console.log(`  Dealer console: http://localhost:${config.port}/dealer   (PIN from DEALER_PIN)`);
     if (config.dealerPin === '1234') console.log('  WARNING: change DEALER_PIN before going live.');
+    if (CURRENCIES[config.currency]?.real) {
+      console.log(`  SOL cashier on ${config.solanaNetwork}. Admin: http://localhost:${config.port}/admin`);
+      if (!config.houseSecretKey) console.log('  WARNING: HOUSE_SECRET_KEY is empty, deposits and withdrawals are off. Run: npm run house');
+      if (!config.adminToken) console.log('  WARNING: ADMIN_TOKEN is empty, the admin page is off.');
+    }
   });
 }

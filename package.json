@@ -2,7 +2,7 @@
   "name": "live-blackjack",
   "version": "0.1.0",
   "private": true,
-  "description": "Live-dealer blackjack table: server-authoritative engine, dealer console, chat, Phantom wallet token gate, play-money ledger.",
+  "description": "Live-dealer blackjack table: server-authoritative engine, dealer console, chat, Phantom wallet token gate, play-money or SOL ledger with cashier.",
   "type": "module",
   "main": "server/index.js",
   "engines": {
@@ -12,7 +12,8 @@
     "start": "node --no-warnings server/index.js",
     "dev": "node --no-warnings --watch server/index.js",
     "test": "node --no-warnings --test test/*.test.js",
-    "demo": "sh demo/build.sh"
+    "demo": "sh demo/build.sh",
+    "house": "node --no-warnings scripts/house-wallet.js"
   },
   "dependencies": {
     "bs58": "^6.0.0",

@@ -5,7 +5,11 @@ import fs from 'node:fs';
 if (fs.existsSync('.env')) {
   for (const line of fs.readFileSync('.env', 'utf8').split('\n')) {
     const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
-    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+    if (!m || process.env[m[1]] !== undefined) continue;
+    let v = m[2];
+    if (/^["']/.test(v)) v = v.replace(/^(["'])(.*)\1.*$/, '$2');
+    else v = v.replace(/(^|\s+)#.*$/, ''); // inline comment
+    process.env[m[1]] = v;
   }
 }
 
@@ -41,6 +45,30 @@ export const config = {
   minTokenBalance: num(env.MIN_TOKEN_BALANCE, 1), // in whole tokens (UI amount)
   solanaRpcUrl: env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
 
+  // ---------- Real SOL betting (set CURRENCY=SOL) ----------
+  // Network defaults to devnet (test SOL, no value). Mainnet also needs ALLOW_MAINNET=true.
+  solanaNetwork: env.SOLANA_NETWORK || 'devnet',
+  allowMainnet: bool(env.ALLOW_MAINNET, false),
+  paymentsRpcUrl: env.PAYMENTS_RPC_URL || '',
+  houseSecretKey: env.HOUSE_SECRET_KEY || '', // hot wallet that receives deposits and pays withdrawals
+  depositCommitment: env.DEPOSIT_COMMITMENT || 'finalized',
+  depositScanSeconds: num(env.DEPOSIT_SCAN_SECONDS, 15),
+  minDeposit: num(env.MIN_DEPOSIT, 0.01), // SOL
+  minWithdraw: num(env.MIN_WITHDRAW, 0.01), // SOL
+  withdrawAutoMax: num(env.WITHDRAW_AUTO_MAX, 1), // SOL; larger withdrawals wait for admin approval
+  withdrawDailyMax: num(env.WITHDRAW_DAILY_MAX, 10), // SOL per player per 24 h, 0 = no cap
+  houseReserve: num(env.HOUSE_RESERVE, 0.01), // SOL kept in the hot wallet for fees
+  adminToken: env.ADMIN_TOKEN || '', // for /admin; empty disables the admin API
+
+  // ---------- Player protection and compliance hooks ----------
+  geoBlockEnabled: bool(env.GEO_BLOCK_ENABLED, false), // off for now
+  blockedCountries: (env.BLOCKED_COUNTRIES || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
+  kycEnabled: bool(env.KYC_ENABLED, false), // hook only, no provider wired yet
+  maxDepositPerDay: num(env.MAX_DEPOSIT_PER_DAY, 0), // SOL, 0 = no site-wide cap (players can still set their own)
+  limitIncreaseDelayHours: num(env.LIMIT_INCREASE_DELAY_HOURS, 24),
+  realityCheckMinutes: num(env.REALITY_CHECK_MINUTES, 60),
+  minAge: num(env.MIN_AGE, 18),
+
   // Demo: the server deals random cards itself when no human dealer is entering them.
   autoDeal: bool(env.AUTO_DEAL, true),
   autoDealDelayMs: num(env.AUTO_DEAL_DELAY_MS, 700),
@@ -54,3 +82,10 @@ export const config = {
   chatCooldownMs: num(env.CHAT_COOLDOWN_MS, 1500),
   chatBannedWords: (env.CHAT_BANNED_WORDS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
 };
+
+export const RPC_BY_NETWORK = {
+  devnet: 'https://api.devnet.solana.com',
+  testnet: 'https://api.testnet.solana.com',
+  'mainnet-beta': 'https://api.mainnet-beta.solana.com',
+};
+config.paymentsRpcUrl ||= RPC_BY_NETWORK[config.solanaNetwork] || RPC_BY_NETWORK.devnet;

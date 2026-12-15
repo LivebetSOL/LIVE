@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cashier admin</title>
+  <style>
+    body { margin: 0; font: 14px Inter, system-ui, sans-serif; background: #050816; color: #eef; }
+    main { max-width: 1100px; margin: 0 auto; padding: 24px; }
+    h1 { font-size: 20px; } h2 { font-size: 15px; margin-top: 28px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+    .card { background: #0b1230; border: 1px solid #1f2b5a; border-radius: 12px; padding: 12px 14px; }
+    .card label { color: #8f9cc4; font-size: 12px; } .card b { display: block; font-size: 20px; margin-top: 2px; word-break: break-all; }
+    .warn b { color: #ffd166; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    td, th { text-align: left; padding: 7px 6px; border-bottom: 1px solid #1a2348; }
+    th { color: #8f9cc4; font-weight: 600; }
+    button { font: inherit; border-radius: 8px; border: 1px solid #2c3b7a; background: #111a44; color: #fff; padding: 5px 10px; cursor: pointer; margin-right: 4px; }
+    button.ok { border-color: #22e39a; } button.no { border-color: #ff4d6d; }
+    input { font: inherit; background: #0b1230; border: 1px solid #2c3b7a; color: #fff; border-radius: 8px; padding: 8px 10px; }
+    .st { font-weight: 700; font-size: 11px; text-transform: uppercase; } .review, .queued, .sent { color: #ffd166; } .confirmed, .credited { color: #22e39a; } .failed, .rejected, .unmatched { color: #ff4d6d; }
+    a { color: #22e5ff; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Cashier admin</h1>
+  <div id="login"><input id="tok" type="password" placeholder="ADMIN_TOKEN" /> <button id="go">Open</button></div>
+  <div id="app" hidden>
+    <div class="cards" id="cards"></div>
+    <h2>Withdrawals</h2><table id="wd"></table>
+    <h2>Deposits</h2><table id="dep"></table>
+  </div>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const sol = (l) => (l / 1e9).toLocaleString(undefined, { maximumFractionDigits: 4 });
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  let token = sessionStorage.getItem('adm') || '';
+  let net = 'devnet';
+  const tx = (s) => (s ? `<a target="_blank" rel="noopener" href="https://explorer.solana.com/tx/${encodeURIComponent(s)}?cluster=${net === 'mainnet-beta' ? 'mainnet' : net}">${esc(s.slice(0, 8))}…</a>` : '');
+  async function api(path, body) {
+    const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-admin-token': token }, body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    return j;
+  }
+  async function load() {
+    let d;
+    try { d = await api('/api/admin/overview'); } catch (e) { $('login').hidden = false; $('app').hidden = true; return alertLike(e.message); }
+    $('login').hidden = true; $('app').hidden = false;
+    const h = d.house; net = h.network;
+    const cover = h.balance == null ? null : h.balance - h.liabilities;
+    $('cards').innerHTML = [
+      ['Network', h.network], ['House wallet', h.house || 'not set'], ['Hot wallet balance', h.balance == null ? (h.error || '–') : sol(h.balance) + ' SOL'],
+      ['Player balances owed', sol(h.liabilities) + ' SOL'], ['Pending payouts', sol(h.pendingWithdrawals) + ' SOL'],
+      ['Cover (wallet − owed)', cover == null ? '–' : sol(cover) + ' SOL', cover != null && cover < 0],
+    ].map(([l, v, w]) => `<div class="card ${w ? 'warn' : ''}"><label>${l}</label><b>${esc(v)}</b></div>`).join('');
+    $('wd').innerHTML = '<tr><th>#</th><th>Player</th><th>Amount</th><th>Status</th><th>Tx</th><th>Note</th><th>When</th><th></th></tr>' + d.withdrawals.map((w) =>
+      `<tr><td>${w.id}</td><td>${esc(w.name)}</td><td>${sol(w.lamports)}</td><td class="st ${w.status}">${w.status}</td><td>${tx(w.signature)}</td><td>${esc(w.note)}</td><td>${new Date(w.created_at).toLocaleString()}</td>
+       <td>${w.status === 'review' ? `<button class="ok" data-a="approve" data-id="${w.id}">Approve</button><button class="no" data-a="reject" data-id="${w.id}">Reject</button>` : ''}</td></tr>`).join('');
+    $('dep').innerHTML = '<tr><th>Player</th><th>From</th><th>Amount</th><th>Status</th><th>Tx</th><th>When</th></tr>' + d.deposits.map((x) =>
+      `<tr><td>${esc(x.name || '–')}</td><td>${esc(x.wallet.slice(0, 6))}…</td><td>${sol(x.lamports)}</td><td class="st ${x.status}">${x.status}</td><td>${tx(x.signature)}</td><td>${new Date(x.created_at).toLocaleString()}</td></tr>`).join('');
+  }
+  function alertLike(m) { $('tok').placeholder = m; }
+  $('go').onclick = () => { token = $('tok').value; sessionStorage.setItem('adm', token); load(); };
+  $('wd').onclick = async (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Sure?'; return; }
+    try { await api(`/api/admin/withdrawals/${b.dataset.id}/${b.dataset.a}`, {}); } catch (err) { b.textContent = err.message; }
+    load();
+  };
+  if (token) load();
+  setInterval(() => !$('app').hidden && load(), 15000);
+</script>
+</body>
+</html>

@@ -92,7 +92,8 @@
     if (ev.type === 'balance' && me) {
       me.balance = ev.balance;
       renderBottom();
-    } else if (ev.type === 'toast') toast(ev.text);
+      window.BJWallet?.refresh();
+    } else if (ev.type === 'reality') window.BJWallet?.reality(ev.minutes); else if (ev.type === 'toast') toast(ev.text);
     else if (ev.type === 'result') {
       const bj = ev.hands.includes('blackjack');
       if (bj) sfx.blackjack(); else if (ev.net > 0) sfx.win(); else if (ev.net === 0) sfx.push(); else sfx.lose();
@@ -230,7 +231,7 @@
       b.className = 'chip' + (c === selectedChip ? ' sel' : '');
       b.title = 'Chip ' + c;
       const face = chipEl(c, cfg.chips);
-      face.querySelector('span').insertAdjacentHTML('beforeend', '<small>chips</small>');
+      face.querySelector('span').insertAdjacentHTML('beforeend', cfg.currency.code === 'PLAY' ? '<small>chips</small>' : `<small>${cfg.currency.code}</small>`);
       b.appendChild(face);
       b.onclick = () => {
         selectedChip = c;
@@ -535,6 +536,7 @@
 
   function renderBottom() {
     if (!cfg) return;
+    window.BJWallet?.update(cfg, me);
     $('balance').textContent = me ? fmt(me.balance, cfg.currency) : '–';
     $('balanceTop').textContent = me ? fmt(me.balance, cfg.currency) : '–';
     $('walletBtn').classList.toggle('connected', !!(me && !me.user.guest));
@@ -613,6 +615,7 @@
   $('chatClose').onclick = () => $('chat').classList.remove('open');
   if (window.innerWidth < 900) $('chat').classList.remove('open');
 
+  window.BJ.toast = (t, k) => toast(t, k);
   // ---------- toast ----------
   let toastT;
   function toast(text, kind = '') {

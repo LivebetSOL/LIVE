@@ -15,13 +15,14 @@ import { toMinor } from './currencies.js';
 export const SEAT_COUNT = 7;
 
 export class Table {
-  constructor({ db, ledger, config, onChange = () => {}, onEvent = () => {} }) {
+  constructor({ db, ledger, config, onChange = () => {}, onEvent = () => {}, guard = null }) {
     this.db = db;
     this.ledger = ledger;
     this.cfg = config;
     this.currency = config.currency;
     this.onChange = onChange; // called after every state change
     this.onEvent = onEvent; // (userId|null, event) for toasts, balance pushes
+    this.guard = guard; // (userId, extraStakeMinor) => throws if the player may not stake more (limits, breaks)
 
     this.phase = 'IDLE';
     this.seats = Array(SEAT_COUNT).fill(null);
@@ -147,6 +148,7 @@ export class Table {
     const seat = this.seats[i];
     const delta = amount - seat.bet;
     try {
+      if (delta > 0) this.guard?.(userId, delta);
       if (delta > 0) this.ledger.debit(userId, this.currency, delta, 'bet', this.roundId);
       if (delta < 0) this.ledger.credit(userId, this.currency, -delta, 'bet-cancel', this.roundId);
     } catch (e) {
@@ -325,6 +327,7 @@ export class Table {
     const { seat: si, hand: hi } = this.turn;
     const seat = this.seats[si];
     const hand = seat.hands[hi];
+    if (act === 'double' || act === 'split') this.guard?.(userId, hand.bet); // before the timer stops
     this._clearTimer();
     switch (act) {
       case 'stand':

@@ -2,7 +2,7 @@
 
 A live-dealer blackjack table for your own website: a real dealer on camera, players betting from their browser, live chat, and seats for holders of your Solana token.
 
-This is the first prototype. It runs end to end with **free play chips**. No real SOL or tokens move yet.
+It runs with **free play chips** by default. Set `CURRENCY=SOL` to switch on the SOL cashier (deposits with Phantom, withdrawals, player limits). It runs on **devnet** unless you change it. See [docs/GO-LIVE.md](docs/GO-LIVE.md) for the server, the camera and the cashier.
 
 ## Try it locally
 
@@ -29,6 +29,8 @@ Run the tests with `npm test`.
 | Ledger | `server/ledger.js`, `server/currencies.js` | Balances in integer minor units, append-only history of every change, currency is pluggable |
 | Sign-in | `server/auth.js` | Guest (free chips) or Phantom wallet (signs a message, no transaction) |
 | Token gate | `server/solana.js` | Checks the wallet holds `MIN_TOKEN_BALANCE` of `TOKEN_MINT` before it can sit |
+| Cashier | `server/payments.js`, `server/solanaTx.js`, `public/wallet.js`, `public/admin.html` | SOL deposits verified on chain, withdrawals to the player's own wallet, admin approval above a threshold |
+| Player protection | `server/compliance.js` | Deposit and loss limits, breaks, age confirmation, reality checks; geo-blocking and KYC hooks (off) |
 | Chat | `server/chat.js` | Length limit, slow mode, banned words, dealer can delete and mute |
 | Player page | `public/index.html`, `table.js`, `table.css` | Video, 7-seat felt, chip tray, Hit/Stand/Double/Split, countdown, results history, chat |
 | Dealer console | `public/dealer.html`, `dealer.js` | 52-card tap grid (or keyboard), shows which seat the next card goes to, close bets, undo, void, chat moderation |
@@ -61,29 +63,14 @@ Copy `.env.example` to `.env` and edit. The main switches:
 - `AUTO_DEAL=false`: a human dealer enters every card.
 - `STREAM_WHEP_URL`: your live video. Empty shows the "studio warming up" placeholder.
 
-## Running it cheaply (one server)
+## Running it on a server
 
-Everything fits on one small Linux VPS:
-
-```
-Dealer camera ── OBS ──WHIP──▶ MediaMTX ──WHEP──▶ players' browsers (sub-second video)
-                                 │
-Players' browsers ◀──websocket──▶ Node game server (this repo) ── SQLite file
-                                 │
-                       free-tier Solana RPC (token balance checks)
-```
-
-1. Install Node 22, [Caddy](https://caddyserver.com) and [MediaMTX](https://github.com/bluenviron/mediamtx).
-2. Copy this repo to `/opt/live-blackjack`, run `npm ci --omit=dev`, create `.env`.
-3. Use `deploy/live-blackjack.service` (systemd), `deploy/Caddyfile` (HTTPS), `deploy/mediamtx.yml` (video).
-4. Point Cloudflare DNS at the server. Use Cloudflare's proxy for the game domain only; the stream domain needs UDP, so leave that one DNS-only.
-5. Set `SOLANA_RPC_URL` to a free Helius or QuickNode endpoint; the public RPC rate-limits.
-
-To grow later: move video to a managed WebRTC service (LiveKit Cloud, Cloudflare Stream) by changing `STREAM_WHEP_URL`, and move from SQLite to Postgres when you run several tables.
+One small VPS runs everything. `deploy/install.sh` sets it all up in one command. See [docs/GO-LIVE.md](docs/GO-LIVE.md).
 
 ## Not built yet
 
-- Real-money SOL or token deposits and withdrawals. The ledger and `currencies.js` are ready for it: deposits credit the ledger, withdrawals debit it, the game code doesn't change. This is the part that needs the most care before real funds go in.
+- Betting in your own token (SOL only for now).
+- A KYC provider (the hook is there, switched off).
 - Side bets (21+3, Perfect Pairs), bet behind, insurance.
 - Several tables at once.
 - Camera card recognition (see above).

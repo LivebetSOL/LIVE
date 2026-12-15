@@ -366,3 +366,44 @@ i.ava { flex: none; display: inline-grid; place-items: center; width: 26px; heig
   #toast { top: 150px; white-space: normal; text-align: center; max-width: 90vw; border-radius: 14px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---------- real-SOL tables: network badge, cashier, time check ---------- */
+.net-badge { font: 800 10px var(--display); letter-spacing: .1em; color: #ffd166; border: 1px solid rgba(255, 209, 102, .6); padding: 2px 7px; border-radius: 6px; }
+.pill.cashier { background: linear-gradient(135deg, rgba(34, 229, 255, .25), rgba(139, 92, 246, .3)); border-color: rgba(34, 229, 255, .55); }
+.cash-card { position: relative; width: min(94vw, 440px); text-align: left; padding: 22px; }
+.cash-card .x { position: absolute; right: 12px; top: 10px; background: none; border: 0; font-size: 22px; color: var(--muted); }
+.cash-top { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 14px; }
+.cash-top label { font-size: 12px; color: var(--muted); }
+.cash-top b { display: block; font: 700 26px var(--display); }
+.cash-top .net { font: 600 12px var(--display); color: #ffd166; margin-right: 28px; }
+#cashTabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; background: rgba(0,0,0,.3); padding: 4px; border-radius: 12px; margin-bottom: 14px; }
+#cashTabs button { background: none; border: 0; border-radius: 9px; padding: 8px 0; font: 600 13px var(--display); color: var(--muted); }
+#cashTabs button.on { background: rgba(34, 229, 255, .14); color: #fff; box-shadow: inset 0 0 0 1px rgba(34, 229, 255, .45); }
+#cashBody .lbl { font-size: 12px; color: var(--muted); }
+#cashBody .amt { display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,.35); border: 1px solid var(--glass-border); border-radius: 12px; padding: 4px 14px; margin: 6px 0 8px; }
+#cashBody .amt input { flex: 1; min-width: 0; background: none; border: 0; color: #fff; font: 700 24px var(--display); padding: 6px 0; outline: none; }
+#cashBody .amt span { font: 700 14px var(--display); color: var(--muted); }
+#cashBody .quick { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+#cashBody .quick button { flex: 1; background: rgba(10, 16, 40, .7); border: 1px solid var(--glass-border); border-radius: 10px; padding: 8px 6px; font: 600 13px var(--display); }
+#cashBody .quick button:hover { border-color: rgba(34, 229, 255, .6); }
+#cashBody .note { font-size: 12px; color: var(--muted); line-height: 1.45; margin: 10px 0 0; }
+#cashBody .note.warn { color: #ffd166; margin: 0 0 10px; }
+#cashBody h4 { font: 700 13px var(--display); margin: 16px 0 6px; }
+#cashBody code { display: block; word-break: break-all; background: rgba(0,0,0,.4); padding: 8px 10px; border-radius: 8px; font-size: 12px; margin-top: 6px; }
+#cashBody details { margin-top: 12px; font-size: 13px; }
+#cashBody summary { cursor: pointer; color: #b9d8ff; }
+#cashBody .check { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; margin: 10px 0; }
+table.lim { width: 100%; border-collapse: collapse; margin: 10px 0 4px; font-size: 13px; }
+table.lim th { text-align: left; font-weight: 600; color: var(--muted); padding: 4px; }
+table.lim td { padding: 4px; }
+table.lim input { width: 100%; background: rgba(0,0,0,.35); border: 1px solid var(--glass-border); border-radius: 8px; color: #fff; padding: 7px 8px; font-size: 14px; }
+table.hist-t { width: 100%; font-size: 12px; border-collapse: collapse; }
+table.hist-t td { padding: 5px 4px; border-bottom: 1px solid rgba(255,255,255,.05); }
+table.hist-t a { color: var(--cyan); }
+.st { font: 700 10px var(--display); text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px; border-radius: 5px; background: rgba(255,255,255,.08); }
+.st.credited, .st.confirmed { color: var(--win); }
+.st.failed, .st.rejected { color: var(--lose); }
+.st.review, .st.queued, .st.sent { color: #ffd166; }
+#reality { position: absolute; left: 50%; top: 120px; transform: translateX(-50%); z-index: 22; text-align: center; border-color: rgba(255, 209, 102, .6); }
+#reality p { margin: 6px 0 10px; font-size: 14px; }
+#reality div { display: flex; gap: 8px; justify-content: center; }

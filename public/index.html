@@ -41,10 +41,11 @@
 
     <!-- Top bar -->
     <header id="topbar">
-      <div class="brand"><span class="brand-mark">♠</span><span id="brandName">LIVEBET</span><span class="table-name" id="tableName"></span></div>
+      <div class="brand"><span class="brand-mark">♠</span><span id="brandName">LIVEBET</span><span id="netBadge" class="net-badge hidden"></span><span class="table-name" id="tableName"></span></div>
       <div class="top-right">
         <button id="walletBtn" class="pill wallet" data-short="Wallet">Connect Phantom</button>
         <div id="balancePill" class="pill bal"><i class="sol"></i><b id="balanceTop">–</b></div>
+        <button id="cashierBtn" class="pill cashier hidden" data-short="Wallet">Deposit / Withdraw</button>
         <button id="dealerBtn" class="pill hidden" data-short="Dealer">Dealer console</button>
         <button id="soundBtn" class="pill icon" title="Sound effects"></button>
         <button id="chatToggle" class="pill">Chat</button>
@@ -107,6 +108,17 @@
     <!-- Preview build only: the dealer console in a side panel -->
     <div id="dealerPanel" class="hidden"><button id="dealerClose" title="Close">×</button><iframe id="dealerFrame" title="Dealer console"></iframe></div>
 
+    <!-- Cashier (real-SOL tables only) -->
+    <div id="cashier" class="modal hidden">
+      <div class="modal-card cash-card">
+        <button id="cashClose" class="x" title="Close">×</button>
+        <div class="cash-top"><div><label>Balance</label><b id="cashBal">–</b></div><span id="cashNet" class="net"></span></div>
+        <div id="cashTabs"><button data-tab="deposit">Deposit</button><button data-tab="withdraw">Withdraw</button><button data-tab="limits">Limits</button><button data-tab="history">History</button></div>
+        <div id="cashBody"></div>
+      </div>
+    </div>
+    <div id="reality" class="hidden glass-card"><b>Time check</b><p id="realityText"></p><div><button id="realityOk" class="ctl">Keep playing</button><button id="realityLimits" class="ctl">Limits and breaks</button></div></div>
+
     <!-- Sign-in -->
     <div id="login" class="modal hidden">
       <div class="modal-card">
@@ -126,5 +138,6 @@
   <script src="/socket.io/socket.io.js"></script>
   <script src="/shared.js"></script>
   <script src="/table.js"></script>
+  <script src="/wallet.js"></script>
 </body>
 </html>

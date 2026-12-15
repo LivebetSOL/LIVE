@@ -53,6 +53,47 @@ export function openDb(file = config.dbPath) {
       dealer_cards TEXT,
       detail TEXT
     );
+    -- Real-money (SOL) side. Amounts in lamports.
+    CREATE TABLE IF NOT EXISTS deposits (
+      id INTEGER PRIMARY KEY,
+      signature TEXT NOT NULL UNIQUE,         -- one credit per on-chain transaction, ever
+      user_id INTEGER REFERENCES users(id),   -- null if the sender wallet is not a registered player
+      wallet TEXT NOT NULL,
+      lamports INTEGER NOT NULL,
+      status TEXT NOT NULL,                   -- credited | unmatched
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS withdrawals (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      wallet TEXT NOT NULL,                   -- always the player's own sign-in wallet
+      lamports INTEGER NOT NULL,
+      status TEXT NOT NULL,                   -- review | queued | sent | confirmed | rejected | failed
+      signature TEXT,
+      last_valid_height INTEGER,
+      note TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    -- Limits a player sets for themselves. Lower limits apply at once; higher ones after a delay.
+    CREATE TABLE IF NOT EXISTS player_limits (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id),
+      deposit_day INTEGER, deposit_week INTEGER, deposit_month INTEGER,
+      loss_day INTEGER, loss_week INTEGER, loss_month INTEGER,
+      pending TEXT,                           -- JSON of raised limits waiting for the delay
+      pending_at INTEGER,
+      excluded_until INTEGER NOT NULL DEFAULT 0, -- cool-off or self-exclusion end (ms)
+      age_confirmed_at INTEGER,
+      kyc_level INTEGER NOT NULL DEFAULT 0    -- hook for a future KYC provider
+    );
+    CREATE TABLE IF NOT EXISTS audit (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER,
+      kind TEXT NOT NULL,
+      detail TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
   `);
   return db;
 }
