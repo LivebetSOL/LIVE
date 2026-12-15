@@ -21,9 +21,17 @@
 
   // Simple generated avatar: initials on a colour picked from the name.
   const HUES = [190, 265, 320, 150, 220, 290, 30, 170];
-  function avatar(name) {
+  const tierIdx = (t) => (cfg && t ? cfg.tiers.findIndex((x) => x.name === t) : -1);
+  const tierCls = (t) => { const i = tierIdx(t); return i < 0 ? '' : 't' + Math.min(3, i); };
+  function avatar(name, emoji, tier) {
     const el = document.createElement('i');
     el.className = 'ava';
+    if (emoji) {
+      el.classList.add('emoji');
+      if (tier) el.classList.add(tierCls(tier));
+      el.textContent = emoji;
+      return el;
+    }
     let h = 0;
     for (const ch of String(name)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
     const hue = HUES[h % HUES.length];
@@ -44,9 +52,11 @@
     renderChips();
     setupStream();
     $('gateNote').textContent = c.gateEnabled
-      ? `Seats are for holders of the table token (at least ${c.minTokenBalance}). Anyone can watch and chat.`
-      : 'Free-chip demo table. Connect a wallet or play as a guest.';
-    $('guestBox').style.display = c.allowGuests && !c.gateEnabled ? '' : 'none';
+      ? `Only token holders can play (at least ${Number(c.minTokenBalance).toLocaleString()} tokens). Connect the wallet that holds it, or create an account and deposit from that wallet. Anyone can watch and chat.`
+      : c.demo
+        ? 'Create an account to play. In this preview every account counts as a Gold holder. Guests can watch and chat.'
+        : 'Connect a wallet or create an account to play. Guests can watch and chat.';
+    $('guestBox').style.display = c.allowGuests ? '' : 'none';
     if (c.demo) {
       $('dealerBtn').classList.remove('hidden');
       $('adminBtn').classList.remove('hidden');
@@ -98,9 +108,19 @@
 
   socket.on('event', (ev) => {
     if (ev.type === 'balance' && me) {
+      const before = me.bonus || 0;
       me.balance = ev.balance;
+      if (ev.bonus !== undefined) me.bonus = ev.bonus;
+      if ((me.bonus || 0) > before) { $('bonusPill').classList.remove('pop'); void $('bonusPill').offsetWidth; $('bonusPill').classList.add('pop'); }
       renderBottom();
       window.BJWallet?.refresh();
+    } else if (ev.type === 'holder' && me) {
+      me.holder = ev;
+      me.user.tier = ev.tier;
+      renderBottom();
+      window.BJProfile?.holder(ev);
+    } else if (ev.type === 'cashback') {
+      toast(`${ev.tier} cashback: ${fmt(ev.amount, cfg.currency)} back`, 'win');
     } else if (ev.type === 'reality') window.BJWallet?.reality(ev.minutes); else if (ev.type === 'toast') toast(ev.text);
     else if (ev.type === 'result') {
       const bj = ev.hands.includes('blackjack');
@@ -115,10 +135,26 @@
         else toast(`Bet Behind on ${ev.seatName}: lost ${fmt(-ev.net, cfg.currency)}`, 'lose');
         return;
       }
-      if (ev.net > 0) toast(`You win ${fmt(ev.net, cfg.currency)}`, 'win');
+      if (ev.net > 0) toast(`You win ${fmt(ev.net, cfg.currency)}${ev.free ? ' with your free bet' : ''}`, 'win');
+      else if (ev.net === 0 && ev.free) toast(ev.hands.includes('push') ? 'Push. Your free bet is back.' : 'Free bet lost. Better luck next drop.');
       else if (ev.net === 0) toast('Push. Stake returned.');
       else toast(`Dealer wins this one (${fmt(-ev.net, cfg.currency)})`, 'lose');
     }
+  });
+
+  socket.on('drop', (d) => {
+    const mine = me && d.userId === me.user.id;
+    if (mine) sfx.blackjack();
+    const el = document.createElement('div');
+    el.id = 'dropBanner';
+    el.innerHTML = `<b></b><span></span>`;
+    el.querySelector('b').textContent = '🎁 ' + (mine ? 'Free bet!' : 'Free bet drop');
+    el.querySelector('span').textContent = mine
+      ? `You got ${fmt(d.amount, cfg.currency)} to bet. Winnings are yours to keep.`
+      : `${d.name} got ${fmt(d.amount, cfg.currency)}. Holders at the table can get the next one.`;
+    document.getElementById('dropBanner')?.remove();
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 4200);
   });
 
   socket.on('connect', () => tryResume());
@@ -149,9 +185,31 @@
   $('login').addEventListener('click', (e) => {
     if (e.target.id === 'login') hideLogin(); // click outside: watch as spectator
   });
+  $('loginClose').onclick = hideLogin;
+
+  async function account(kind) {
+    $('loginErr').textContent = '';
+    try {
+      const res = await fetch('/api/auth/' + kind, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: $('acctUser').value.trim(), password: $('acctPass').value }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || 'Something went wrong.');
+      store.set('bj_token', j.token);
+      $('acctPass').value = '';
+      if (kind === 'register') toast(`Welcome, ${j.user.name}! Your account is ready.`, 'win');
+      tryResume();
+    } catch (e) {
+      $('loginErr').textContent = e.message;
+    }
+  }
+  $('acctForm').onsubmit = (e) => { e.preventDefault(); account('login'); };
+  $('acctRegister').onclick = () => account('register');
 
   $('loginGuest').onclick = () => {
-    socket.emit('guest', { name: $('guestName').value }, (r) => {
+    socket.emit('guest', { name: $('acctUser').value }, (r) => {
       if (!r.ok) return ($('loginErr').textContent = r.error);
       store.set('bj_token', r.token);
       me = r;
@@ -179,7 +237,7 @@
       const res = await fetch('/api/auth/wallet', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ wallet, nonce: n.nonce, signature: b58encode(signed.signature), name: $('guestName').value }),
+        body: JSON.stringify({ wallet, nonce: n.nonce, signature: b58encode(signed.signature) }),
       });
       const j = await res.json();
       if (!res.ok) throw new Error(j.error);
@@ -192,26 +250,15 @@
   }
   $('loginPhantom').onclick = connectPhantom;
   $('walletBtn').onclick = () => {
-    if (me && !me.user.guest) {
-      if (confirmLike('Sign out of this wallet?')) {
-        store.del('bj_token');
-        location.reload();
-      }
-    } else connectPhantom();
+    if (me && !me.user.guest) window.BJProfile?.open();
+    else showLogin();
   };
-  function confirmLike(q) {
-    // Avoid blocking dialogs: second click within 3 s confirms.
-    const b = $('walletBtn');
-    if (b.dataset.confirm) return true;
-    b.dataset.confirm = '1';
-    const old = b.textContent;
-    b.textContent = 'Click again to sign out';
-    setTimeout(() => {
-      delete b.dataset.confirm;
-      b.textContent = old;
-    }, 3000);
-    return false;
-  }
+  window.BJ.signOut = () => {
+    const t = store.get('bj_token');
+    fetch('/api/auth/logout', { method: 'POST', headers: { authorization: 'Bearer ' + t } }).catch(() => {});
+    store.del('bj_token');
+    location.reload();
+  };
 
   // ---------- stream ----------
   let streamStarted = false;
@@ -503,6 +550,8 @@
         el.style.left = p.x * 100 + '%';
         el.style.top = p.y * 100 + '%';
         el.innerHTML = `<div class="hands"></div><button class="spot" title="Seat ${i + 1}"><span class="ring"></span><span class="sit-label">Sit</span><span class="stack"></span></button><span class="spot-amt"></span><div class="bb-wrap"><button class="bb">+ Bet behind</button><button class="bb-x" title="Take your Bet Behind back">×</button></div><span class="bb-count"></span><div class="tag"><span class="ava-slot"></span><div class="who"><div class="seat-name"></div><span class="holder">Holder</span></div></div>`;
+        el.querySelector('.tag').onclick = () => { const s = state.seats[i]; if (s) window.BJProfile?.peek(s.userId, el.querySelector('.tag')); };
+        el.classList.toggle('vip', (cfg.vipSeats || []).includes(i));
         el.querySelector('.spot').onclick = () => onSpot(i);
         el.querySelector('.bb').onclick = () => betBehind(i, +1);
         el.querySelector('.bb-x').onclick = () => betBehind(i, 0);
@@ -541,11 +590,15 @@
       }
       name.textContent = s.name + (s.leaving ? ' (leaving)' : '');
       const slot = el.querySelector('.ava-slot');
-      if (slot.dataset.n !== s.name) {
-        slot.dataset.n = s.name;
-        slot.replaceChildren(avatar(s.name));
+      const akey = s.name + '|' + (s.avatar || '') + '|' + (s.tier || '');
+      if (slot.dataset.n !== akey) {
+        slot.dataset.n = akey;
+        slot.replaceChildren(avatar(s.name, s.avatar, s.tier));
       }
-      el.querySelector('.holder').style.display = s.holder ? '' : 'none';
+      const hb = el.querySelector('.holder');
+      hb.style.display = s.tier ? '' : 'none';
+      hb.textContent = s.tier || '';
+      hb.className = 'holder ' + tierCls(s.tier);
       el.querySelector('.tag').style.display = '';
       const totalBet = s.bet + s.hands.reduce((a, h) => a + h.bet, 0);
       amt.textContent = totalBet ? fmt(totalBet, cfg.currency) : i === mine && state.phase === 'BETTING' ? 'Tap to bet' : '';
@@ -607,7 +660,7 @@
   }
 
   function betBehind(i, dir) {
-    if (!me) return showLogin();
+    if (!me || me.user.guest) return showLogin();
     const mineB = (state.behind || []).find((b) => b.seat === i && b.userId === me.user.id);
     const amount = dir === 0 ? 0 : (mineB ? mineB.amount : 0) + minor(selectedChip);
     socket.emit('behind', { seat: i, amount }, (r) => {
@@ -617,7 +670,10 @@
   }
 
   function onSpot(i) {
-    if (!me) return showLogin();
+    if (!me || me.user.guest) {
+      if (me?.user.guest) toast('Guests can watch and chat. Sign in to play.');
+      return showLogin();
+    }
     const s = state.seats[i];
     const mine = mySeatIdx();
     if (!s && mine === -1) {
@@ -642,9 +698,8 @@
   function renderBottom() {
     if (!cfg) return;
     window.BJWallet?.update(cfg, me);
-    $('balance').textContent = me ? fmt(me.balance, cfg.currency) : '–';
-    $('balanceTop').textContent = me ? fmt(me.balance, cfg.currency) : '–';
-    $('walletBtn').classList.toggle('connected', !!(me && !me.user.guest));
+    $('balance').textContent = me && !me.user.guest ? fmt(me.balance, cfg.currency) : '–';
+    $('balanceTop').textContent = me && !me.user.guest ? fmt(me.balance, cfg.currency) : '–';
     const seat = state && state.seats[mySeatIdx()];
     const myBehind = state && me ? (state.behind || []).filter((b) => b.userId === me.user.id).reduce((a, b) => a + b.amount, 0) : 0;
     const total = (seat ? seat.bet + seat.hands.reduce((a, h) => a + h.bet, 0) : 0) + myBehind;
@@ -658,7 +713,18 @@
       $('tableLimits').textContent = `${cfg.tableName} · Min ${fmt(L.min, cfg.currency)} · Max ${fmt(L.max, cfg.currency)}${unit}`;
     }
     $('leaveBtn').classList.toggle('hidden', !seated);
-    $('walletBtn').textContent = me && !me.user.guest ? me.user.name : 'Connect Phantom';
+    const wb = $('walletBtn');
+    if (me && !me.user.guest) {
+      wb.className = 'pill wallet connected ' + tierCls(me.user.tier);
+      wb.innerHTML = me.user.tier ? `<span class="tier-dot"></span>` : '';
+      wb.append((me.user.avatar ? me.user.avatar + ' ' : '') + me.user.name);
+    } else {
+      wb.className = 'pill wallet';
+      wb.textContent = me ? 'Sign in to play' : 'Sign in';
+    }
+    const bonus = me?.bonus || 0;
+    $('bonusPill').classList.toggle('hidden', !bonus);
+    $('bonusTop').textContent = bonus ? fmt(bonus, cfg.currency) : '';
   }
 
   // ---------- countdown ----------
@@ -691,17 +757,24 @@
   const log = $('chatLog');
   function addMsg(m) {
     const row = document.createElement('div');
-    row.className = 'msg' + (m.role === 'dealer' ? ' dealer' : '');
+    row.className = 'msg' + (m.role === 'dealer' ? ' dealer' : m.role === 'system' ? ' system' : '') + (m.tier ? ' tier ' + tierCls(m.tier) : '');
     row.dataset.id = m.id;
     const n = document.createElement('b');
     n.textContent = m.name;
+    if (m.role === 'player' && m.userId) n.onclick = () => window.BJProfile?.peek(m.userId, n);
+    if (m.tier) {
+      const tb = document.createElement('span');
+      tb.className = 'tier-badge tb ' + tierCls(m.tier);
+      tb.textContent = m.tier;
+      n.appendChild(tb);
+    }
     const t = document.createElement('span');
     t.textContent = m.text; // textContent: never render user HTML
     const body = document.createElement('div');
     body.append(n, t);
     const time = document.createElement('time');
     time.textContent = new Date(m.at).toTimeString().slice(0, 5);
-    row.append(avatar(m.name), body, time);
+    row.append(m.role === 'system' ? Object.assign(document.createElement('i'), { className: 'ava emoji', textContent: '🎁' }) : avatar(m.name, m.avatar, m.tier), body, time);
     const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
     log.appendChild(row);
     while (log.children.length > 100) log.firstChild.remove();
@@ -729,6 +802,11 @@
   if (window.innerWidth < 900) $('chat').classList.remove('open');
 
   window.BJ.toast = (t, k) => toast(t, k);
+  window.BJ.ctx = () => ({ cfg, me, state, store });
+  window.BJ.tierCls = tierCls;
+  window.BJ.avatarEl = avatar;
+  window.BJ.resume = () => tryResume();
+  window.BJ.showLogin = () => showLogin();
   // ---------- toast ----------
   let toastT;
   function toast(text, kind = '') {

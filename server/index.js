@@ -9,16 +9,18 @@ import { Ledger } from './ledger.js';
 import { Auth } from './auth.js';
 import { Table } from './table.js';
 import { Chat } from './chat.js';
-import { passesGate } from './solana.js';
 import { CURRENCIES } from './currencies.js';
 import { Compliance } from './compliance.js';
 import { Payments } from './payments.js';
 import { Bankroll } from './bankroll.js';
 import { Sweeper } from './sweep.js';
+import { Players, AVATARS } from './players.js';
+import { Drops } from './drops.js';
+import { bonusOf } from './currencies.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
+export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance } = {}) {
   const db = openDb(cfg.dbPath);
   const ledger = new Ledger(db);
   const auth = new Auth(db, ledger);
@@ -28,6 +30,11 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
   const payments = new Payments({ db, ledger, compliance, config: cfg, rpc, onBalance: (uid) => pushBalance(uid) });
   const bankroll = new Bankroll({ db, config: cfg, payments, fetchPrice });
   const sweeper = new Sweeper({ db, config: cfg, payments });
+  const players = new Players({ db, ledger, config: cfg, real, tokenBalance });
+  payments.onFundingVerified = (uid) => {
+    players.cache.delete(uid);
+    for (const s of socketsByUser.get(uid) || []) s.emit('event', { type: 'toast', text: 'Deposit wallet confirmed. It is now locked to your account.' });
+  };
   if (sweeper.creator) payments.ignoreSources.add(sweeper.creator.publicKey);
   const dynamic = real && payments.enabled && cfg.dynamicLimits;
   const countryByUser = new Map(); // last seen country per user (only used when geo-blocking is on)
@@ -52,11 +59,40 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
     },
     guard: real ? (userId, extra) => compliance.checkStake(userId, extra, countryByUser.get(userId)) : null,
     limitsProvider: dynamic ? () => bankroll.limits() : null,
+    onSettled: (list, roundId) => {
+      for (const { userId, hands } of list) {
+        const tier = players.cache.get(userId)?.info?.tier || null;
+        const back = players.recordRound(userId, cfg.currency, hands, roundId, tier);
+        if (back > 0) {
+          pushBalance(userId);
+          for (const s of socketsByUser.get(userId) || []) s.emit('event', { type: 'cashback', amount: back, tier });
+        }
+      }
+    },
   });
   function pushBalance(userId) {
     const balance = ledger.balance(userId, cfg.currency);
-    for (const s of socketsByUser.get(userId) || []) s.emit('event', { type: 'balance', balance });
+    const bonus = ledger.balance(userId, bonusOf(cfg.currency));
+    for (const s of socketsByUser.get(userId) || []) s.emit('event', { type: 'balance', balance, bonus });
   }
+
+  const drops = new Drops({
+    db, ledger, config: cfg, table, players,
+    priceUsd: () => bankroll.solUsd(),
+    onDrop: (d) => {
+      pushBalance(d.userId);
+      io.emit('drop', { userId: d.userId, name: d.name, amount: d.amount });
+      const msg = chat.post({ id: 0, name: 'Free bet drop' }, `${d.name} just got a free bet of ${fmtMinor(d.amount)} 🎁`, { role: 'system' });
+      io.emit('chat', msg);
+      dealerNs.emit('chat', msg);
+    },
+  });
+  const fmtMinor = (m) => {
+    const c = CURRENCIES[cfg.currency];
+    const v = m / 10 ** c.decimals;
+    return c.code === 'PLAY' ? `${+v.toFixed(2)} chips` : `${+v.toFixed(4)} ${c.code}`;
+  };
+  if (!rpc) setInterval(() => { try { drops.tick(); } catch (e) { console.warn('drops:', e.message); } }, 5_000).unref();
 
   // Coalesce bursts of changes into one broadcast per tick.
   let pendingBroadcast = false;
@@ -87,6 +123,10 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
       gateEnabled: cfg.gateEnabled,
       tokenMint: cfg.tokenMint,
       minTokenBalance: cfg.minTokenBalance,
+      tiers: players.perks(),
+      vipSeats: cfg.vipSeats,
+      vipMinTier: cfg.vipSeats.length ? cfg.vipMinTier : null,
+      avatars: AVATARS,
       streamWhepUrl: cfg.streamWhepUrl,
       streamHlsUrl: cfg.streamHlsUrl,
       decisionSeconds: cfg.decisionSeconds,
@@ -119,6 +159,65 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
     }
   });
 
+  const api = (fn) => async (req, res) => {
+    try {
+      res.json((await fn(req, req.body || {})) ?? { ok: true });
+    } catch (e) {
+      res.status(e.status || 400).json({ error: e.message });
+    }
+  };
+  const ip = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  app.post('/api/auth/register', (req, res) => {
+    try {
+      const { username, password } = req.body || {};
+      const { token, user } = auth.register(username, password);
+      res.json({ token, user: { id: user.id, name: user.name } });
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+  app.post('/api/auth/login', (req, res) => {
+    try {
+      const { username, password } = req.body || {};
+      const { token, user } = auth.login(username, password, ip(req));
+      res.json({ token, user: { id: user.id, name: user.name } });
+    } catch (e) {
+      res.status(401).json({ error: e.message });
+    }
+  });
+  app.post('/api/auth/logout', (req, res) => {
+    auth.logout(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
+    res.json({ ok: true });
+  });
+
+  // ---------- profiles (any table) ----------
+  const anyUser = (req) => {
+    const u = auth.userBySession(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
+    if (!u) throw Object.assign(new Error('Sign in first.'), { status: 401 });
+    return u;
+  };
+  const refreshSeat = (u) => {
+    const i = table.seatOf(u.id);
+    if (i !== -1) {
+      table.seats[i].name = u.name;
+      table.seats[i].avatar = u.avatar || null;
+      scheduleBroadcast();
+    }
+  };
+  app.get('/api/profile', api(async (req) => players.profile(anyUser(req).id, cfg.currency, { own: true })));
+  app.get('/api/profile/:id', api(async (req) => players.profile(Number(req.params.id), cfg.currency)));
+  app.post('/api/profile', api(async (req, b) => {
+    const u = players.setProfile(anyUser(req), { name: b.name, avatar: b.avatar });
+    refreshSeat(u);
+    return players.profile(u.id, cfg.currency, { own: true });
+  }));
+  app.post('/api/funding-wallet', api(async (req, b) => {
+    const u = players.setFundingWallet(anyUser(req), String(b.wallet || '').trim());
+    const holder = await players.holder(u, { fresh: true });
+    for (const s of socketsByUser.get(u.id) || []) s.emit('event', { type: 'holder', ...holder });
+    return players.profile(u.id, cfg.currency, { own: true });
+  }));
+
   // ---------- wallet (real money) ----------
   const sessionUser = (req) => {
     const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
@@ -127,13 +226,6 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
     if (!real) throw Object.assign(new Error('This table uses free chips.'), { status: 400 });
     countryByUser.set(u.id, compliance.countryFrom(req.headers));
     return u;
-  };
-  const api = (fn) => async (req, res) => {
-    try {
-      res.json((await fn(req, req.body || {})) ?? { ok: true });
-    } catch (e) {
-      res.status(e.status || 400).json({ error: e.message });
-    }
   };
   const busy = new Set(); // one slow wallet call per player at a time
   const once = (u, fn) => {
@@ -144,7 +236,7 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
 
   app.get('/api/wallet', api((req) => {
     const u = sessionUser(req);
-    return { ...payments.info(), wallet: u.wallet, balance: ledger.balance(u.id, cfg.currency), limits: compliance.limits(u.id), ...payments.history(u.id) };
+    return { ...payments.info(), wallet: u.wallet || u.funding_wallet, kind: players.kind(u), fundingVerified: !!u.funding_verified, payoutWallet: players.payoutWallet(u), balance: ledger.balance(u.id, cfg.currency), limits: compliance.limits(u.id), ...payments.history(u.id) };
   }));
   app.post('/api/deposit/prepare', api((req, b) => {
     const u = sessionUser(req);
@@ -192,6 +284,9 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
 
   app.get('/api/admin/bankroll', api((req) => (admin(req), { ...bankroll.status(), sweeps: sweeper.list(), sweeper: sweeper.enabled ? sweeper.creator.publicKey : null })));
   app.post('/api/admin/bankroll', api((req, b) => (admin(req), bankroll.saveSettings(b))));
+  app.get('/api/admin/drops', api((req) => (admin(req), drops.status())));
+  app.post('/api/admin/drops', api((req, b) => (admin(req), drops.saveSettings(b))));
+  app.post('/api/admin/drops/now', api((req) => (admin(req), { result: drops.dropNow(), ...drops.status() })));
 
   if (dynamic) {
     bankroll.refresh();
@@ -235,11 +330,19 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
         socket.data.reality = setInterval(() => socket.emit('event', { type: 'reality', minutes: Math.round((Date.now() - started) / 60000) }), cfg.realityCheckMinutes * 60000);
         socket.data.reality.unref?.();
       }
+      // Token check in the background; the badge and seat access update when it answers.
+      if (!u.is_guest) players.holder(u).then((h) => socket.emit('event', { type: 'holder', ...h })).catch(() => {});
       return me();
     };
+    const fresh = () => (user = players.get(user.id) || user);
     const me = () => ({
-      user: { id: user.id, name: user.name, wallet: user.wallet, guest: !!user.is_guest },
+      user: {
+        id: user.id, name: user.name, wallet: user.wallet, guest: !!user.is_guest, kind: players.kind(user),
+        username: user.username || null, avatar: user.avatar || null, fundingWallet: user.funding_wallet || null,
+        tier: players.cache.get(user.id)?.info?.tier || null,
+      },
       balance: ledger.balance(user.id, cfg.currency),
+      bonus: ledger.balance(user.id, bonusOf(cfg.currency)),
     });
     const need = () => {
       if (!user) throw new Error('Sign in first.');
@@ -262,25 +365,30 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
 
     socket.on('guest', ({ name } = {}, ack) =>
       reply(ack, () => {
-        if (!cfg.allowGuests) throw new Error('Guest play is off. Connect a wallet.');
+        if (!cfg.allowGuests) throw new Error('Guest mode is off. Connect a wallet or create an account.');
         const { token, user: u } = auth.guest(name);
         return { token, ...bind(u) };
       })
     );
 
+    // Guests watch and chat. Sitting and Bet Behind need a token holder (wallet sign-in or account).
+    const mayPlay = async () => {
+      need();
+      fresh();
+      if (user.is_guest) throw new Error('Guests can watch and chat. Connect a wallet or create an account to play.');
+      if (real) compliance.canPlay(user.id, countryByUser.get(user.id));
+      const h = await players.holder(user);
+      socket.emit('event', { type: 'holder', ...h });
+      if (!h.ok) throw new Error(h.reason);
+      return h;
+    };
+
     socket.on('sit', ({ seat } = {}, ack) =>
       reply(ack, async () => {
-        need();
-        if (user.is_guest && (cfg.gateEnabled || !cfg.allowGuests)) throw new Error('Connect a wallet that holds the token to sit.');
-        if (real) {
-          if (user.is_guest) throw new Error('Connect your Phantom wallet to play with SOL.');
-          compliance.canPlay(user.id, countryByUser.get(user.id));
-        }
-        if (!user.is_guest) {
-          const gate = await passesGate(user.wallet);
-          if (!gate.ok) throw new Error(gate.reason);
-        }
-        table.sit(user, Number(seat));
+        const h = await mayPlay();
+        const i = Number(seat);
+        if (cfg.tokenMint && cfg.vipSeats.includes(i) && !players.canUseVipSeat(h.tier)) throw new Error(`That is the VIP seat, for ${cfg.vipMinTier} holders and up.`);
+        table.sit({ ...user, tier: h.tier }, i);
         return {};
       })
     );
@@ -288,9 +396,8 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
     socket.on('leave', (_p, ack) => reply(ack, () => (need(), table.leave(user.id), {})));
     socket.on('bet', ({ amount } = {}, ack) => reply(ack, () => (need(), table.setBet(user.id, Number(amount)), me())));
     socket.on('behind', ({ seat, amount } = {}, ack) =>
-      reply(ack, () => {
-        need();
-        if (real && user.is_guest) throw new Error('Connect your Phantom wallet to play with SOL.');
+      reply(ack, async () => {
+        await mayPlay();
         table.betBehind(user, Number(seat), Number(amount));
         return me();
       })
@@ -300,7 +407,8 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
     socket.on('chat', ({ text } = {}, ack) =>
       reply(ack, () => {
         need();
-        const msg = chat.post(user, text);
+        fresh();
+        const msg = chat.post({ ...user, tier: players.cache.get(user.id)?.info?.tier || null }, text);
         io.emit('chat', msg);
         dealerNs.emit('chat', msg);
         return {};
@@ -365,7 +473,7 @@ export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
     );
   });
 
-  return { app, server, io, table, db, ledger, payments, compliance, bankroll, sweeper };
+  return { app, server, io, table, db, ledger, payments, compliance, bankroll, sweeper, players, auth, drops };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

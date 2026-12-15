@@ -59,7 +59,6 @@ The table runs with free chips until you switch it to SOL. **Start on devnet**, 
    CHIPS=0.01,0.05,0.1,0.5,1
    MIN_BET=0.01
    MAX_BET=2
-   ALLOW_GUESTS=false
    ```
 4. `systemctl restart live-blackjack`. In Phantom, switch to devnet (**Settings → Developer settings → Testnet mode**), get test SOL from the faucet, sign in at the table and open **Deposit / Withdraw**.
 5. Watch the cashier at `https://play.yourdomain.com/admin` (paste `ADMIN_TOKEN` from `.env`). It shows the hot wallet balance, what players are owed, and withdrawals waiting for approval.

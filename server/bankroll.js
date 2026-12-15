@@ -1,6 +1,6 @@
 // Dynamic table limits for SOL tables, recalculated every round from the house wallet.
 //
-//   bankroll   = house wallet balance - what players are owed (balances + pending payouts) - reserve
+//   bankroll   = house wallet balance - what players are owed (balances, free-bet money, pending payouts) - reserve
 //   effective  = bankroll + inflowBoostHours x recent hourly creator-fee income (optional)
 //   max bet    = effective x maxBetPct, kept between floorUsd and ceilingUsd
 //   round cap  = effective x exposurePct: everything staked in one round (seats, doubles, splits,
@@ -76,7 +76,7 @@ export class Bankroll {
   }
 
   owed() {
-    const balances = this.db.prepare("SELECT COALESCE(SUM(balance), 0) s FROM accounts WHERE currency = 'SOL'").get().s;
+    const balances = this.db.prepare("SELECT COALESCE(SUM(balance), 0) s FROM accounts WHERE currency IN ('SOL', 'SOL_BONUS')").get().s; // free-bet money counts too
     const payouts = this.db.prepare("SELECT COALESCE(SUM(lamports), 0) s FROM withdrawals WHERE status IN ('review', 'queued', 'sent')").get().s;
     return balances + payouts;
   }

@@ -12,8 +12,8 @@ function setup() {
   const auth = new Auth(db, ledger);
   const cfg = { ...config, autoDeal: false, bettingSeconds: 999, decisionSeconds: 999, resultSeconds: 999, currency: 'PLAY' };
   const table = new Table({ db, ledger, config: cfg });
-  const a = auth.guest('Alice').user;
-  const b = auth.guest('Bob').user;
+  const a = auth.register('Alice', 'password').user;
+  const b = auth.register('Bob', 'password').user;
   return { db, ledger, table, a, b };
 }
 

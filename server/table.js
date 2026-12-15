@@ -10,17 +10,19 @@ import {
   canDouble, canSplit, canHit, settleHand, makeShoe,
 } from './engine.js';
 import { InsufficientFunds } from './ledger.js';
-import { toMinor, CURRENCIES } from './currencies.js';
+import { toMinor, CURRENCIES, bonusOf } from './currencies.js';
 
 export const SEAT_COUNT = 7;
 
 export class Table {
-  constructor({ db, ledger, config, onChange = () => {}, onEvent = () => {}, guard = null, limitsProvider = null }) {
+  constructor({ db, ledger, config, onChange = () => {}, onEvent = () => {}, guard = null, limitsProvider = null, onSettled = null }) {
     this.db = db;
     this.ledger = ledger;
     this.cfg = config;
     this.currency = config.currency;
+    this.bonus = bonusOf(config.currency); // free-bet balance (holder drops)
     this.onChange = onChange; // called after every state change
+    this.onSettled = onSettled; // ([{ userId, hands: [{ bet, payout, result }] }]) after payouts, for stats and cashback
     this.onEvent = onEvent; // (userId|null, event) for toasts, balance pushes
     this.guard = guard; // (userId, extraStakeMinor) => throws if the player may not stake more (limits, breaks)
     this.limitsProvider = limitsProvider; // () => { min, max, exposureCap } in minor units, read at each round start
@@ -108,7 +110,15 @@ export class Table {
   }
 
   _balanceEvent(userId) {
-    this.onEvent(userId, { type: 'balance', balance: this.ledger.balance(userId, this.currency) });
+    this.onEvent(userId, { type: 'balance', balance: this.ledger.balance(userId, this.currency), bonus: this.ledger.balance(userId, this.bonus) });
+  }
+
+  /** Return part of a stake: real money first, then free-bet money. */
+  _refund(userId, amount, bonusPart, reason) {
+    const b = Math.min(amount, bonusPart);
+    if (amount - b > 0) this.ledger.credit(userId, this.currency, amount - b, reason, this.roundId);
+    if (b > 0) this.ledger.credit(userId, this.bonus, b, reason, this.roundId);
+    return b;
   }
 
   // ---------- seating ----------
@@ -116,7 +126,7 @@ export class Table {
     if (!(seatIdx >= 0 && seatIdx < SEAT_COUNT)) throw new Error('No such seat.');
     if (this.seats[seatIdx]) throw new Error('That seat is taken.');
     if (this.seatOf(user.id) !== -1) throw new Error('You already have a seat.');
-    this.seats[seatIdx] = { userId: user.id, name: user.name, holder: !!(user.wallet || user.holder), bet: 0, lastBet: 0, hands: [], leaving: false };
+    this.seats[seatIdx] = { userId: user.id, name: user.name, holder: !!user.tier, tier: user.tier || null, avatar: user.avatar || null, bet: 0, lastBet: 0, hands: [], leaving: false };
     if (this.phase === 'IDLE') this.startBetting();
     this._changed();
   }
@@ -126,7 +136,8 @@ export class Table {
     if (i === -1) return;
     const seat = this.seats[i];
     if (this.phase === 'BETTING' && seat.bet > 0) {
-      this.ledger.credit(userId, this.currency, seat.bet, 'bet-cancel', this.roundId);
+      this._refund(userId, seat.bet, seat.betBonus || 0, 'bet-cancel');
+      seat.betBonus = 0;
       this._balanceEvent(userId);
     }
     if (this.phase === 'BETTING') this._refundBehind((b) => b.seat === i, 'The player you bet behind left. Bet returned.');
@@ -153,6 +164,7 @@ export class Table {
       }
       s.hands = [];
       s.bet = 0;
+      s.betBonus = 0;
     }
     if (!this.seats.some(Boolean)) {
       this.phase = 'IDLE';
@@ -184,9 +196,24 @@ export class Table {
     const delta = amount - seat.bet;
     this._checkExposure(delta);
     try {
-      if (delta > 0) this.guard?.(userId, delta);
-      if (delta > 0) this.ledger.debit(userId, this.currency, delta, 'bet', this.roundId);
-      if (delta < 0) this.ledger.credit(userId, this.currency, -delta, 'bet-cancel', this.roundId);
+      if (delta > 0) {
+        // Free-bet money is used first. Only the real part counts toward the player's own limits.
+        const fromBonus = Math.min(delta, this.ledger.balance(userId, this.bonus));
+        if (delta - fromBonus > 0) this.guard?.(userId, delta - fromBonus);
+        if (delta - fromBonus > 0) this.ledger.debit(userId, this.currency, delta - fromBonus, 'bet', this.roundId);
+        if (fromBonus > 0) this.ledger.debit(userId, this.bonus, fromBonus, 'bet', this.roundId);
+        seat.betBonus = (seat.betBonus || 0) + fromBonus;
+      }
+      if (delta < 0) {
+        // Lowering a bet gives back real money first and keeps the free bet on the table.
+        const realOn = seat.bet - (seat.betBonus || 0);
+        const realBack = Math.min(-delta, realOn);
+        if (realBack > 0) this.ledger.credit(userId, this.currency, realBack, 'bet-cancel', this.roundId);
+        if (-delta - realBack > 0) {
+          this.ledger.credit(userId, this.bonus, -delta - realBack, 'bet-cancel', this.roundId);
+          seat.betBonus -= -delta - realBack;
+        }
+      }
     } catch (e) {
       if (e instanceof InsufficientFunds) throw new Error('Not enough balance.');
       throw e;
@@ -237,11 +264,12 @@ export class Table {
     for (const s of this.seats) {
       if (!s) continue;
       if (s.bet > 0) {
-        s.hands = [newHand(s.bet)];
+        s.hands = [{ ...newHand(s.bet), bonus: s.betBonus || 0 }];
         s.lastBet = s.bet;
         any = true;
       }
       s.bet = 0;
+      s.betBonus = 0;
     }
     this._refundBehind((b) => !this.seats[b.seat]?.hands.length, 'The player you bet behind did not bet. Bet returned.');
     if (!any) {
@@ -418,7 +446,7 @@ export class Table {
       case 'split': {
         this.ledger.debit(userId, this.currency, hand.bet, 'split', this.roundId);
         const [a, b] = hand.cards;
-        seat.hands = [newHand(hand.bet, [a], true), newHand(hand.bet, [b], true)];
+        seat.hands = [{ ...newHand(hand.bet, [a], true), bonus: hand.bonus || 0 }, newHand(hand.bet, [b], true)]; // free stake stays on the first hand
         this._balanceEvent(userId);
         this._nextTurn();
         break;
@@ -449,18 +477,28 @@ export class Table {
     this.pending = null;
     this.turn = null;
     const detail = [];
+    const played = new Map(); // userId -> hands for stats
+    const note = (userId, h) => (played.get(userId) || played.set(userId, []).get(userId)).push(h);
     for (const { s, i } of this.activeSeats()) {
       let paid = 0;
+      let bonusBack = 0;
       for (const h of s.hands) {
         const { result, payout } = settleHand(h, this.dealer.cards);
         h.result = result;
-        h.payout = payout;
         h.done = true;
-        paid += payout;
+        // A free bet pays only its winnings: the free stake itself is not paid out as real money.
+        // On a push the free stake goes back to the free-bet balance.
+        const free = h.bonus || 0;
+        if (free && result === 'push') bonusBack += free;
+        h.payout = payout > 0 ? payout - free : 0;
+        paid += h.payout;
       }
       if (paid > 0) this.ledger.credit(s.userId, this.currency, paid, 'payout', this.roundId);
-      const staked = s.hands.reduce((a, h) => a + h.bet, 0);
-      this.onEvent(s.userId, { type: 'result', net: paid - staked, hands: s.hands.map((h) => h.result) });
+      if (bonusBack > 0) this.ledger.credit(s.userId, this.bonus, bonusBack, 'payout', this.roundId);
+      for (const h of s.hands) note(s.userId, { bet: h.bet - (h.bonus || 0), payout: h.payout, result: h.result });
+      const staked = s.hands.reduce((a, h) => a + h.bet - (h.bonus || 0), 0);
+      const free = s.hands.reduce((a, h) => a + (h.bonus || 0), 0);
+      this.onEvent(s.userId, { type: 'result', net: paid - staked, free, hands: s.hands.map((h) => h.result) });
       this._balanceEvent(s.userId);
       detail.push({ seat: i, userId: s.userId, hands: s.hands });
     }
@@ -471,8 +509,14 @@ export class Table {
       b.result = result;
       b.payout = payout;
       if (payout > 0) this.ledger.credit(b.userId, this.currency, payout, 'payout', this.roundId);
+      note(b.userId, { bet: b.amount, payout, result });
       this.onEvent(b.userId, { type: 'result', net: payout - b.amount, hands: [result], behind: true, seatName: this.seats[b.seat]?.name });
       this._balanceEvent(b.userId);
+    }
+    try {
+      this.onSettled?.([...played].map(([userId, hands]) => ({ userId, hands })), this.roundId);
+    } catch (e) {
+      console.warn('stats', e.message);
     }
     if (this.behind.length) detail.push({ behind: this.behind.map(({ seat, userId, amount, result, payout }) => ({ seat, userId, amount, result, payout })) });
     const dv = handValue(this.dealer.cards).total;
@@ -496,12 +540,14 @@ export class Table {
     for (const s of this.seats) {
       if (!s) continue;
       const stake = s.bet + s.hands.reduce((a, h) => a + h.bet, 0);
+      const free = (s.betBonus || 0) + s.hands.reduce((a, h) => a + (h.bonus || 0), 0);
       if (stake > 0) {
-        this.ledger.credit(s.userId, this.currency, stake, 'void-refund', this.roundId);
+        this._refund(s.userId, stake, free, 'void-refund');
         this._balanceEvent(s.userId);
         this.onEvent(s.userId, { type: 'toast', text: reason });
       }
       s.bet = 0;
+      s.betBonus = 0;
       s.hands = [];
     }
     this._refundBehind(() => true, reason);
@@ -532,6 +578,8 @@ export class Table {
           userId: s.userId,
           name: s.name,
           holder: s.holder,
+          tier: s.tier,
+          avatar: s.avatar,
           bet: s.bet,
           lastBet: s.lastBet,
           leaving: s.leaving,

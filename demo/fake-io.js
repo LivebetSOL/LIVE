@@ -11,6 +11,12 @@ const cfg = {
   minBet: 1, maxBet: 500, chips: [1, 5, 25, 100, 500], allowGuests: true, gateEnabled: false, tokenMint: '',
   minTokenBalance: 1, autoDeal: true, autoDealDelayMs: 650, bettingSeconds: 12, decisionSeconds: 12, resultSeconds: 5,
   streamWhepUrl: '', streamHlsUrl: '', chatMaxLength: 200, chatCooldownMs: 1500, chatBannedWords: [], dealerPin: '1234',
+  tiers: [
+    { name: 'Holder', min: 1, cashbackPct: 0, vipSeat: false }, { name: 'Silver', min: 100000, cashbackPct: 0, vipSeat: false },
+    { name: 'Gold', min: 1000000, cashbackPct: 0, vipSeat: true }, { name: 'Diamond', min: 10000000, cashbackPct: 0, vipSeat: true },
+  ],
+  vipSeats: [3], vipMinTier: 'Gold',
+  avatars: ['🂡', '🃏', '♠️', '♥️', '♦️', '♣️', '🎲', '🔥', '💎', '🚀', '🐺', '🦊', '🐸', '👑', '🌙', '⚡'],
 };
 
 // ---- in-memory stand-ins for SQLite and the ledger ----
@@ -60,8 +66,23 @@ function broadcast(ev, data) { for (const s of sockets) s._deliver(ev, data); }
 function toUser(userId, ev, data) { for (const s of sockets) if (s.user?.id === userId) s._deliver(ev, data); }
 
 let pending = false;
+// Per-player stats for profiles (the server keeps these in SQLite).
+const stats = new Map();
+const statOf = (id) => stats.get(id) || stats.set(id, { rounds: 0, hands: 0, wins: 0, losses: 0, pushes: 0, blackjacks: 0, wagered: 0, returned: 0, biggest: 0 }).get(id);
 const table = new Table({
   db, ledger, config: cfg,
+  onSettled: (list) => {
+    for (const { userId, hands } of list) {
+      const st = statOf(userId);
+      const staked = hands.reduce((a, h) => a + h.bet, 0);
+      const paid = hands.reduce((a, h) => a + h.payout, 0);
+      st.rounds++; st.hands += hands.length; st.wagered += staked; st.returned += paid;
+      st.wins += hands.filter((h) => h.result === 'win' || h.result === 'blackjack').length;
+      st.blackjacks += hands.filter((h) => h.result === 'blackjack').length;
+      st.losses += hands.filter((h) => h.result === 'lose' || h.result === 'bust').length;
+      st.biggest = Math.max(st.biggest, paid - staked);
+    }
+  },
   onChange: () => {
     if (pending) return;
     pending = true;
@@ -85,15 +106,79 @@ function publicConfig() {
   return { ...rest, currency: CURRENCIES.PLAY, demo: true };
 }
 
-function newUser(name, guest = true) {
-  const u = { id: nextUser++, name, is_guest: guest ? 1 : 0, wallet: null };
+function newUser(name, guest = true, extra = {}) {
+  const u = { id: nextUser++, name, is_guest: guest ? 1 : 0, wallet: null, created_at: Date.now() - Math.random() * 3e9, ...extra };
   users.set(u.id, u);
-  ledger.credit(u.id, 'PLAY', toMinor('PLAY', cfg.playStartingBalance));
+  if (!guest) ledger.credit(u.id, 'PLAY', toMinor('PLAY', cfg.playStartingBalance));
   return u;
 }
+const newToken = (u) => { const t = 't' + Math.random().toString(36).slice(2); tokens.set(t, u.id); return t; };
+
+// ---- REST stand-ins: accounts and profiles ----
+const byName = new Map(); // lower-case username -> { user, password }
+const realFetch = window.fetch.bind(window);
+const reply = (status, body) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }));
+function profileOf(u, own) {
+  const st = statOf(u.id);
+  const p = { id: u.id, name: u.name, avatar: u.avatar || null, kind: u.is_guest ? 'guest' : 'account', joined: u.created_at, tier: u.tier || null,
+    stats: { rounds: st.rounds, hands: st.hands, wins: st.wins, losses: st.losses, pushes: st.pushes, blackjacks: st.blackjacks, winRate: st.hands ? Math.round((st.wins / st.hands) * 100) : 0, biggestWin: st.biggest } };
+  if (own) Object.assign(p, { username: u.username, wallet: null, fundingWallet: u.funding_wallet || null, fundingVerified: false,
+    holder: { ok: true, amount: null, tier: u.tier, reason: null }, stats: { ...p.stats, wagered: st.wagered, net: st.returned - st.wagered } });
+  return p;
+}
+window.fetch = (url, opts = {}) => {
+  const path = String(url);
+  if (!path.startsWith('/api/')) return realFetch(url, opts);
+  const body = opts.body ? JSON.parse(opts.body) : {};
+  const me = users.get(tokens.get(String(opts.headers?.authorization || '').replace('Bearer ', '')));
+  try {
+    if (path === '/api/auth/register') {
+      const name = String(body.username || '').trim();
+      if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) throw new Error('Username: 3 to 16 letters, numbers or _.');
+      if (String(body.password || '').length < 6) throw new Error('Password needs at least 6 characters.');
+      if (byName.has(name.toLowerCase())) throw new Error('That username is taken.');
+      const u = newUser(name, false, { username: name.toLowerCase(), tier: 'Gold', created_at: Date.now() }); // preview: every account counts as Gold
+      byName.set(name.toLowerCase(), { user: u, password: body.password });
+      return reply(200, { token: newToken(u), user: { id: u.id, name: u.name } });
+    }
+    if (path === '/api/auth/login') {
+      const a = byName.get(String(body.username || '').trim().toLowerCase());
+      if (!a || a.password !== body.password) throw Object.assign(new Error('Wrong username or password.'), { status: 401 });
+      return reply(200, { token: newToken(a.user), user: { id: a.user.id, name: a.user.name } });
+    }
+    if (path === '/api/auth/logout') return reply(200, { ok: true });
+    const m = path.match(/^\/api\/profile\/(\d+)$/);
+    if (m) { const u = users.get(Number(m[1])); if (!u) throw new Error('No such player.'); return reply(200, profileOf(u, false)); }
+    if (!me) throw Object.assign(new Error('Sign in first.'), { status: 401 });
+    if (path === '/api/profile' && opts.method === 'POST') {
+      if (me.is_guest) throw new Error('Guests have no profile. Create an account to keep one.');
+      if (body.name !== undefined) { const n = String(body.name).replace(/[^\p{L}\p{N}_.\- ]/gu, '').trim().slice(0, 16); if (n.length < 2) throw new Error('Name needs at least 2 characters.'); me.name = n; }
+      if (body.avatar !== undefined) { if (!cfg.avatars.includes(body.avatar)) throw new Error('Pick one of the avatars.'); me.avatar = body.avatar; }
+      const i = table.seatOf(me.id);
+      if (i !== -1) { table.seats[i].name = me.name; table.seats[i].avatar = me.avatar; table._changed(); }
+      return reply(200, profileOf(me, true));
+    }
+    if (path === '/api/profile') return reply(200, profileOf(me, true));
+    if (path === '/api/funding-wallet') {
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(body.wallet || ''))) throw new Error('That is not a Solana wallet address.');
+      me.funding_wallet = body.wallet;
+      return reply(200, profileOf(me, true));
+    }
+    throw new Error('Not available in the preview.');
+  } catch (e) {
+    return reply(e.status || 400, { error: e.message });
+  }
+};
 
 function handle(sock, ev, p, ack) {
-  const me = () => ({ user: { id: sock.user.id, name: sock.user.name, wallet: null, guest: true }, balance: ledger.balance(sock.user.id, 'PLAY') });
+  const me = () => ({
+    user: { id: sock.user.id, name: sock.user.name, wallet: null, guest: !!sock.user.is_guest, kind: sock.user.is_guest ? 'guest' : 'account', username: sock.user.username || null, avatar: sock.user.avatar || null, tier: sock.user.tier || null },
+    balance: ledger.balance(sock.user.id, 'PLAY'), bonus: ledger.balance(sock.user.id, 'PLAY_BONUS'),
+  });
+  const mayPlay = () => {
+    if (!sock.user) throw new Error('Sign in first.');
+    if (sock.user.is_guest) throw new Error('Guests can watch and chat. Connect a wallet or create an account to play.');
+  };
   try {
     if (sock.ns === '/dealer') {
       if (ev === 'card') table.dealCard(String(p.card), 'manual');
@@ -112,20 +197,26 @@ function handle(sock, ev, p, ack) {
         if (!u) throw new Error('Session expired.');
         sock.user = u;
         sock._deliver('actions', table.availableActions(u.id));
+        if (!u.is_guest) sock._deliver('event', { type: 'holder', ok: true, amount: null, tier: u.tier, wallet: null });
         return ack({ ok: true, ...me() });
       }
       case 'guest': {
         const u = newUser((p.name || '').replace(/[^\p{L}\p{N}_.\- ]/gu, '').trim().slice(0, 16) || 'Guest' + Math.floor(1000 + Math.random() * 9000));
-        const token = 't' + Math.random().toString(36).slice(2);
-        tokens.set(token, u.id);
+        const token = newToken(u);
         sock.user = u;
         return ack({ ok: true, token, ...me() });
       }
-      case 'sit': table.sit(sock.user, Number(p.seat)); return ack({ ok: true });
+      case 'sit': {
+        mayPlay();
+        if (cfg.vipSeats.includes(Number(p.seat)) && !['Gold', 'Diamond'].includes(sock.user.tier)) throw new Error('That is the VIP seat, for Gold holders and up.');
+        table.sit(sock.user, Number(p.seat));
+        scheduleDrop(sock.user);
+        return ack({ ok: true });
+      }
       case 'leave': table.leave(sock.user.id); return ack({ ok: true });
       case 'bet': table.setBet(sock.user.id, Number(p.amount)); return ack({ ok: true, ...me() });
       case 'action': table.action(sock.user.id, String(p.act)); return ack({ ok: true });
-      case 'behind': table.betBehind(sock.user, Number(p.seat), Number(p.amount)); return ack({ ok: true, ...me() });
+      case 'behind': mayPlay(); table.betBehind(sock.user, Number(p.seat), Number(p.amount)); return ack({ ok: true, ...me() });
       case 'chat': broadcast('chat', chat.post(sock.user, p.text)); return ack({ ok: true });
     }
     ack({ ok: false, error: 'unknown' });
@@ -149,12 +240,30 @@ window.io = function (ns = '/', opts = {}) {
 // The dealer console opens in an iframe and borrows this page's fake server.
 window.__fakeIo = window.io;
 
+// ---- free-bet drops (the server picks a random seated holder; the preview drops on you soon after you sit) ----
+let dropTimer = null;
+function giveDrop(u) {
+  ledger.credit(u.id, 'PLAY_BONUS', 500);
+  toUser(u.id, 'event', { type: 'balance', balance: ledger.balance(u.id, 'PLAY'), bonus: ledger.balance(u.id, 'PLAY_BONUS') });
+  broadcast('drop', { userId: u.id, name: u.name, amount: 500 });
+  broadcast('chat', chat.post({ id: 0, name: 'Free bet drop' }, `${u.name} just got a free bet of 5 chips 🎁`, { role: 'system' }));
+}
+function scheduleDrop(u) {
+  if (dropTimer) return;
+  dropTimer = setTimeout(function next() {
+    const seated = table.seats.filter((s) => s && !s.leaving).map((s) => users.get(s.userId)).filter((x) => x && !x.is_guest);
+    const human = seated.find((x) => x.username && !ledger.balance(x.id, 'PLAY_BONUS'));
+    const pick = human && Math.random() < 0.7 ? human : seated[Math.floor(Math.random() * seated.length)];
+    if (pick) giveDrop(pick);
+    dropTimer = setTimeout(next, 60000 + Math.random() * 60000);
+  }, 15000);
+}
+
 // ---- demo bots ----
 const LINES = ['gl all', 'dealer bust pls 🙏', 'lets gooo', 'nice one', 'ouch', 'this table is smooth', 'gm', 'one more round', 'hit me baby'];
 class Bot {
-  constructor(name, seat, style) {
-    this.user = newUser(name);
-    this.user.holder = true;
+  constructor(name, seat, style, tier, avatar) {
+    this.user = newUser(name, false, { tier, avatar });
     this.seat = seat;
     this.style = style;
     this.busy = false;
@@ -205,9 +314,13 @@ class Bot {
     if (Math.random() < 0.3) setTimeout(() => this.say(ev.net > 0 ? ['ez', 'lets gooo', 'nice one', 'ty dealer'][Math.floor(Math.random() * 4)] : LINES[Math.floor(Math.random() * LINES.length)]), 800 + Math.random() * 2500);
   }
 }
-const bots = [new Bot('solwhale', 1, [25, 50, 100]), new Bot('mika', 4, [5, 10, 25]), new Bot('degen_42', 6, [1, 5, 5, 10])];
+const bots = [new Bot('solwhale', 1, [25, 50, 100], 'Diamond', '🐺'), new Bot('mika', 4, [5, 10, 25], 'Silver', '🦊'), new Bot('degen_42', 6, [1, 5, 5, 10], 'Holder', null)];
+for (const b of bots) {
+  const st = statOf(b.user.id);
+  Object.assign(st, { rounds: 40 + b.user.id * 17, hands: 44 + b.user.id * 18, wins: 20 + b.user.id * 8, losses: 22 + b.user.id * 9, blackjacks: 2 + b.user.id, biggest: 2500 * b.user.id });
+}
 // A little backlog so the chat is not empty when the preview opens (demo only).
-const watchers = ['NeonNova', 'CryptoKai', 'ByteBaddie'].map((n) => newUser(n));
+const watchers = [['NeonNova', 'Gold', '👑'], ['CryptoKai', null, null], ['ByteBaddie', 'Silver', '🌙']].map(([n, tier, avatar]) => newUser(n, false, { tier, avatar }));
 [[watchers[0], 'gm gm, who is dealing tonight?'], [bots[0].user, 'table is hot today 🔥'], [watchers[1], 'LFG'], [bots[2].user, 'one more round then sleep'],
  [watchers[2], 'that 21 last hand was clean'], [bots[1].user, 'gm table']].forEach(([u, t]) => { try { broadcast('chat', chat.post(u, t)); } catch {} });
 setInterval(() => { const u = watchers[Math.floor(Math.random() * watchers.length)]; try { broadcast('chat', chat.post(u, LINES[Math.floor(Math.random() * LINES.length)])); } catch {} }, 25000);

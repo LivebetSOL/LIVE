@@ -18,7 +18,7 @@
     th { color: #8f9cc4; font-weight: 600; }
     button { font: inherit; border-radius: 8px; border: 1px solid #2c3b7a; background: #111a44; color: #fff; padding: 5px 10px; cursor: pointer; margin-right: 4px; }
     button.ok { border-color: #22e39a; } button.no { border-color: #ff4d6d; }
-    input { font: inherit; background: #0b1230; border: 1px solid #2c3b7a; color: #fff; border-radius: 8px; padding: 8px 10px; }
+    select, input { font: inherit; background: #0b1230; border: 1px solid #2c3b7a; color: #fff; border-radius: 8px; padding: 8px 10px; }
     .st { font-weight: 700; font-size: 11px; text-transform: uppercase; } .review, .queued, .sent { color: #ffd166; } .confirmed, .credited { color: #22e39a; } .failed, .rejected, .unmatched { color: #ff4d6d; }
     a { color: #22e5ff; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 12px; }
@@ -40,6 +40,18 @@
     <form id="brForm" class="grid"></form>
     <div id="risk" class="risk"></div>
     <p class="muted">The risk figures are an estimate from a simple model (house edge about 0.45% against basic-strategy players, seats move together because they share the dealer's hand). Use them to compare settings. Creator-fee income lowers the risk and is counted when the inflow boost is on.</p>
+    <h2>Free-bet drops (holder perk)</h2>
+    <p class="muted">Every so often one seated token holder gets free-bet money. It can only be bet, never withdrawn. A winning free bet pays its winnings, not the free stake. Free-bet money still held by players counts as owed, so it lowers the bankroll.</p>
+    <div class="cards" id="dropCards"></div>
+    <form id="dropForm" class="grid">
+      <div><label>Drops on</label><select id="d_enabled"><option value="1">On</option><option value="0">Off</option></select></div>
+      <div><label>Amount per drop, $</label><input id="d_amountUsd" type="number" step="0.5" min="0"></div>
+      <div><label>Average minutes between drops</label><input id="d_everyMinutes" type="number" step="1" min="1"></div>
+      <div><label>Daily budget, $</label><input id="d_dailyBudgetUsd" type="number" step="1" min="0"></div>
+      <div><label>Lowest tier that can win</label><select id="d_minTier"></select></div>
+      <div class="save"><button class="ok" type="submit">Save drops</button><button type="button" id="dropNow">Drop now</button></div>
+    </form>
+    <table id="dropList"></table>
     <h2>Creator-fee sweeps</h2><p class="muted" id="sweepNote"></p><table id="sw"></table>
     <h2>Withdrawals</h2><table id="wd"></table>
     <h2>Deposits</h2><table id="dep"></table>
@@ -133,8 +145,35 @@
     $('sweepNote').textContent = br.sweeper ? `Creator wallet ${br.sweeper} is swept into the house wallet automatically.` : 'Set CREATOR_SECRET_KEY in .env to sweep creator fees into the house wallet.';
     $('sw').innerHTML = '<tr><th>When</th><th>Amount</th><th>Status</th><th>Tx</th></tr>' + br.sweeps.map((x) => `<tr><td>${new Date(x.created_at).toLocaleString()}</td><td>${sol(x.lamports)}</td><td class="st ${x.status === 'sent' ? 'queued' : x.status}">${x.status}</td><td>${tx(x.signature)}</td></tr>`).join('');
   }
+  let dr = null;
+  const minorFmt = (m) => (dr.currency === 'PLAY' ? (m / 100).toLocaleString() + ' chips' : sol(m) + ' ' + dr.currency);
+  async function loadDrops(result) {
+    try { dr = await api('/api/admin/drops'); } catch { return; }
+    const st = dr.settings;
+    $('dropCards').innerHTML = [
+      ['Dropped in the last 24 h', minorFmt(dr.droppedToday) + (dr.budgetMinor ? ' of ' + minorFmt(dr.budgetMinor) : '')],
+      ['Free-bet money held by players', minorFmt(dr.outstanding)],
+      ['Can win a drop right now', dr.eligibleNow.length ? dr.eligibleNow.join(', ') : 'nobody seated qualifies'],
+      ['Next drop', !st.enabled ? 'off' : dr.nextAt ? new Date(dr.nextAt).toLocaleTimeString() : 'soon'],
+    ].map(([l, v]) => `<div class="card"><label>${l}</label><b>${esc(v)}</b></div>`).join('') + (result ? `<div class="card ${result.skipped ? 'warn' : ''}"><label>Drop now</label><b>${esc(result.skipped ? 'Skipped: ' + result.skipped : 'Sent to ' + result.name)}</b></div>` : '');
+    if (!$('d_minTier').options.length) {
+      $('d_minTier').innerHTML = '<option value="">Any holder</option>' + dr.tiers.map((t) => `<option>${esc(t)}</option>`).join('');
+      $('d_enabled').value = st.enabled ? '1' : '0';
+      for (const k of ['amountUsd', 'everyMinutes', 'dailyBudgetUsd']) $('d_' + k).value = st[k];
+      $('d_minTier').value = st.minTier;
+    }
+    $('dropList').innerHTML = '<tr><th>When</th><th>Player</th><th>Amount</th></tr>' + (dr.recent.map((x) => `<tr><td>${new Date(x.at).toLocaleString()}</td><td>${esc(x.name)}</td><td>${minorFmt(x.amount)}</td></tr>`).join('') || '<tr><td class="muted" colspan="3">No drops yet</td></tr>');
+  }
+  $('dropForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/admin/drops', { enabled: $('d_enabled').value === '1', amountUsd: Number($('d_amountUsd').value), everyMinutes: Number($('d_everyMinutes').value), dailyBudgetUsd: Number($('d_dailyBudgetUsd').value), minTier: $('d_minTier').value });
+      loadDrops();
+    } catch (err) { alertLike(err.message); }
+  };
+  $('dropNow').onclick = async () => { try { const r = await api('/api/admin/drops/now', {}); loadDrops(r.result); } catch (err) { alertLike(err.message); } };
   const _load = load;
-  load = async () => { await _load(); if (!$('app').hidden) loadBankroll(); };
+  load = async () => { await _load(); if (!$('app').hidden) { loadBankroll(); loadDrops(); } };
   if (token) load();
   setInterval(() => !$('app').hidden && load(), 15000);
 </script>

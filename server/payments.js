@@ -2,10 +2,11 @@
 //
 // Deposits: the server builds an unsigned transfer (player wallet -> house) for Phantom to sign and send.
 // Anything that lands in the house wallet is verified on chain and credited once per transaction
-// signature, to the registered player whose wallet sent it. A background scan also picks up transfers
+// signature, to the registered player whose wallet sent it (sign-in wallet, or an account's deposit wallet). A background scan also picks up transfers
 // sent by hand (or when the browser closed before reporting back).
 //
-// Withdrawals: debited from the ledger at request time, paid only to the player's own sign-in wallet.
+// Withdrawals: debited from the ledger at request time, paid only to the player's own sign-in wallet
+// (or, for username accounts, the wallet their deposits came from).
 // Small ones go out automatically; larger ones wait for admin approval. A failed or expired payout
 // is refunded only after its blockhash has expired, so a payout can never be sent twice.
 import crypto from 'node:crypto';
@@ -60,7 +61,12 @@ export class Payments {
 
   _need(user) {
     if (!this.house) throw new Error('Payments are not set up on this server (HOUSE_SECRET_KEY).');
-    if (!user?.wallet) throw new Error('Connect your Phantom wallet first.');
+    if (!user?.wallet && !user?.funding_wallet) throw new Error(user?.username ? 'Add the wallet you will deposit from first.' : 'Sign in first.');
+  }
+
+  /** Where a player's deposits come from: the sign-in wallet, or an account's deposit wallet. */
+  _source(user) {
+    return user.wallet || user.funding_wallet;
   }
 
   // ---------- deposits ----------
@@ -72,7 +78,7 @@ export class Payments {
     this.compliance.checkDeposit(user.id, lamports, country);
     const { value } = await this.rpc('getLatestBlockhash', [{ commitment: 'finalized' }]);
     const memo = `deposit:${user.id}:${crypto.randomBytes(4).toString('hex')}`;
-    const msg = transferMessage({ from: user.wallet, to: this.house.publicKey, lamports, blockhash: value.blockhash, memo });
+    const msg = transferMessage({ from: this._source(user), to: this.house.publicKey, lamports, blockhash: value.blockhash, memo });
     return { transaction: bs58.encode(serializeTx(msg)), lamports, house: this.house.publicKey, network: this.cfg.solanaNetwork };
   }
 
@@ -108,7 +114,10 @@ export class Payments {
     }
     if (bySource.size === 0) return { status: 'ignored' }; // e.g. the house's own payout
     const [[wallet, lamports]] = [...bySource];
-    const user = bySource.size === 1 ? this.db.prepare('SELECT * FROM users WHERE wallet = ?').get(wallet) : null;
+    const user =
+      bySource.size === 1
+        ? this.db.prepare('SELECT * FROM users WHERE wallet = ?').get(wallet) || this.db.prepare('SELECT * FROM users WHERE funding_wallet = ?').get(wallet)
+        : null;
     const status = user ? 'credited' : 'unmatched';
     try {
       this.db.prepare('INSERT INTO deposits (signature, user_id, wallet, lamports, status, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(signature, user?.id ?? null, wallet, lamports, status, this.now());
@@ -117,6 +126,11 @@ export class Payments {
       throw e;
     }
     if (user) {
+      if (!user.wallet && !user.funding_verified) {
+        // First deposit from an account's wallet: that wallet is now proven theirs and is locked.
+        this.db.prepare('UPDATE users SET funding_verified = 1 WHERE id = ?').run(user.id);
+        this.onFundingVerified?.(user.id);
+      }
       this.ledger.credit(user.id, 'SOL', lamports, 'deposit');
       this.compliance.audit(user.id, 'deposit', { signature, lamports });
       this.onBalance(user.id);
@@ -150,6 +164,8 @@ export class Payments {
   // ---------- withdrawals ----------
   requestWithdrawal(user, sol) {
     this._need(user);
+    const to = user.wallet || (user.funding_verified ? user.funding_wallet : null);
+    if (!to) throw new Error('Withdrawals go to the wallet you deposited from. Make a deposit first.');
     const lamports = toLamports(sol);
     if (!(lamports >= toLamports(this.cfg.minWithdraw))) throw new Error(`Minimum withdrawal is ${this.cfg.minWithdraw} SOL.`);
     const cap = toLamports(this.cfg.withdrawDailyMax);
@@ -165,7 +181,7 @@ export class Payments {
     }
     const status = lamports > toLamports(this.cfg.withdrawAutoMax) ? 'review' : 'queued';
     const t = this.now();
-    const r = this.db.prepare('INSERT INTO withdrawals (user_id, wallet, lamports, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(user.id, user.wallet, lamports, status, t, t);
+    const r = this.db.prepare('INSERT INTO withdrawals (user_id, wallet, lamports, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(user.id, to, lamports, status, t, t);
     this.compliance.audit(user.id, 'withdraw-request', { id: Number(r.lastInsertRowid), lamports, status });
     this.onBalance(user.id);
     if (status === 'queued') this.processWithdrawals().catch((e) => console.warn('withdrawals', e.message));

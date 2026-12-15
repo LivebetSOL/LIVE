@@ -39,10 +39,15 @@ export const config = {
   chips: (env.CHIPS || '1,5,25,100,500').split(',').map(Number),
 
   // Who can take a seat
-  allowGuests: bool(env.ALLOW_GUESTS, true), // play-money guests without a wallet
-  gateEnabled: bool(env.GATE_ENABLED, false), // require holding TOKEN_MINT to sit
+  // Guests can always watch and chat. They can never sit or bet.
+  allowGuests: bool(env.ALLOW_GUESTS, true), // false hides the guest option (watching needs no sign-in)
   tokenMint: env.TOKEN_MINT || '', // Pump.fun or Meteora mint address
+  gateEnabled: bool(env.GATE_ENABLED, !!env.TOKEN_MINT), // require holding TOKEN_MINT to sit or bet (on once a mint is set)
   minTokenBalance: num(env.MIN_TOKEN_BALANCE, 1), // in whole tokens (UI amount)
+  // Holder tiers: Name:minTokens:cashbackPercent, lowest first. Cashback pays back that % of a round's net loss.
+  holderTiers: parseTiers(env.HOLDER_TIERS || 'Holder:1:0,Silver:100000:0,Gold:1000000:0,Diamond:10000000:0'),
+  vipSeats: (env.VIP_SEATS ?? '3').split(',').filter((x) => x !== '').map(Number), // seats only for VIP tiers (0-6, 3 = middle)
+  vipMinTier: env.VIP_MIN_TIER || 'Gold',
   solanaRpcUrl: env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
 
   // ---------- Real SOL betting (set CURRENCY=SOL) ----------
@@ -94,3 +99,10 @@ export const RPC_BY_NETWORK = {
   'mainnet-beta': 'https://api.mainnet-beta.solana.com',
 };
 config.paymentsRpcUrl ||= RPC_BY_NETWORK[config.solanaNetwork] || RPC_BY_NETWORK.devnet;
+
+function parseTiers(s) {
+  return s.split(',').map((t) => {
+    const [name, min, cashback] = t.split(':');
+    return { name: name.trim(), min: Number(min) || 0, cashbackPct: Math.min(50, Math.max(0, Number(cashback) || 0)) };
+  }).filter((t) => t.name).sort((a, b) => a.min - b.min);
+}

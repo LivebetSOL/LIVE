@@ -103,6 +103,33 @@ export function openDb(file = config.dbPath) {
       status TEXT NOT NULL,                   -- sent | confirmed | failed
       created_at INTEGER NOT NULL
     );
+    -- Per-player results, kept up to date at settlement (profiles and stats).
+    CREATE TABLE IF NOT EXISTS player_stats (
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      currency TEXT NOT NULL,
+      rounds INTEGER NOT NULL DEFAULT 0,
+      hands INTEGER NOT NULL DEFAULT 0,
+      wins INTEGER NOT NULL DEFAULT 0,
+      losses INTEGER NOT NULL DEFAULT 0,
+      pushes INTEGER NOT NULL DEFAULT 0,
+      blackjacks INTEGER NOT NULL DEFAULT 0,
+      wagered INTEGER NOT NULL DEFAULT 0,
+      returned INTEGER NOT NULL DEFAULT 0,
+      biggest_win INTEGER NOT NULL DEFAULT 0,
+      cashback INTEGER NOT NULL DEFAULT 0,
+      last_played INTEGER,
+      PRIMARY KEY (user_id, currency)
+    );
   `);
+  // Columns added after the first release. ALTER is skipped where the column already exists.
+  const cols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
+  const add = (name, def) => cols.has(name) || db.exec(`ALTER TABLE users ADD COLUMN ${name} ${def}`);
+  add('username', 'TEXT');             // registered accounts (no wallet): lower-case login name
+  add('pass_hash', 'TEXT');
+  add('funding_wallet', 'TEXT');       // accounts: the wallet they deposit from (token is checked here)
+  add('funding_verified', 'INTEGER NOT NULL DEFAULT 0'); // 1 once a deposit from it was credited
+  add('avatar', 'TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_username ON users(username)');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_funding ON users(funding_wallet)');
   return db;
 }

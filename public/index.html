@@ -43,8 +43,9 @@
     <header id="topbar">
       <div class="brand"><span class="brand-mark">♠</span><span id="brandName">LIVEBET</span><span id="netBadge" class="net-badge hidden"></span><span class="table-name" id="tableName"></span></div>
       <div class="top-right">
-        <button id="walletBtn" class="pill wallet" data-short="Wallet">Connect Phantom</button>
+        <button id="walletBtn" class="pill wallet" data-short="Sign in">Sign in</button>
         <div id="balancePill" class="pill bal"><i class="sol"></i><b id="balanceTop">–</b></div>
+        <div id="bonusPill" class="pill bonus hidden" title="Free-bet money from holder drops. It is used first when you bet. Winnings are yours to keep; the free bet itself cannot be withdrawn.">🎁 <b id="bonusTop"></b></div>
         <button id="cashierBtn" class="pill cashier hidden" data-short="Wallet">Deposit / Withdraw</button>
         <button id="dealerBtn" class="pill hidden" data-short="Dealer">Dealer console</button>
         <button id="adminBtn" class="pill hidden" data-short="Admin">Admin</button>
@@ -135,22 +136,55 @@
     <!-- Sign-in -->
     <div id="login" class="modal hidden">
       <div class="modal-card">
+        <button class="x" id="loginClose" title="Just watch">×</button>
         <div class="modal-brand"><span class="brand-mark">♠</span> <span id="loginBrand">LIVEBET</span> Live Blackjack</div>
         <p id="gateNote" class="muted"></p>
         <button id="loginPhantom" class="btn gold">Connect Phantom wallet</button>
+        <div class="or">or use a username</div>
+        <form id="acctForm" autocomplete="on">
+          <input id="acctUser" name="username" maxlength="16" placeholder="Username" autocomplete="username" autocapitalize="off" spellcheck="false" />
+          <input id="acctPass" name="password" type="password" maxlength="200" placeholder="Password" autocomplete="current-password" />
+          <div class="two">
+            <button type="submit" id="acctLogin" class="btn">Log in</button>
+            <button type="button" id="acctRegister" class="btn cyan">Create account</button>
+          </div>
+          <p class="muted small">No email needed. There is no password reset, so keep your password somewhere safe.</p>
+        </form>
         <div id="guestBox">
-          <div class="or">or play with free chips</div>
-          <input id="guestName" maxlength="16" placeholder="Nickname" />
-          <button id="loginGuest" class="btn">Play as guest</button>
+          <button id="loginGuest" class="linkbtn">Just watch and chat as a guest</button>
         </div>
-        <p class="muted small" id="loginErr"></p>
+        <p class="err small" id="loginErr"></p>
       </div>
     </div>
+
+    <!-- My profile -->
+    <div id="profile" class="modal hidden">
+      <div class="modal-card wide">
+        <button class="x" id="profileClose">×</button>
+        <div class="prof-head">
+          <button id="profAva" class="big-ava" title="Change avatar"></button>
+          <div class="prof-id">
+            <div class="prof-name-row"><input id="profName" maxlength="16" /><button id="profSave" class="ctl">Save</button></div>
+            <div class="prof-sub"><span id="profTier" class="tier-badge"></span><span id="profKind" class="muted small"></span></div>
+          </div>
+        </div>
+        <div id="avaPicker" class="ava-picker hidden"></div>
+        <div id="profHolder" class="prof-holder"></div>
+        <div id="profStats" class="prof-stats"></div>
+        <h4>Holder perks</h4>
+        <div id="perks" class="perks"></div>
+        <button id="signOut" class="linkbtn danger">Sign out</button>
+      </div>
+    </div>
+
+    <!-- Someone else's profile -->
+    <div id="peek" class="glass-card hidden"></div>
   </div>
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/shared.js"></script>
   <script src="/table.js"></script>
   <script src="/wallet.js"></script>
+  <script src="/profile.js"></script>
 </body>
 </html>

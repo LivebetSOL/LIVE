@@ -28,7 +28,10 @@ Run the tests with `npm test`.
 | Table | `server/table.js` | The round loop: betting timer, initial deal, player decisions with a timer, dealer draw, payouts, void round |
 | Ledger | `server/ledger.js`, `server/currencies.js` | Balances in integer minor units, append-only history of every change, currency is pluggable |
 | Sign-in | `server/auth.js` | Guest (free chips) or Phantom wallet (signs a message, no transaction) |
-| Token gate | `server/solana.js` | Checks the wallet holds `MIN_TOKEN_BALANCE` of `TOKEN_MINT` before it can sit |
+| Token gate | `server/solana.js`, `server/players.js` | Checks the player's wallet holds `MIN_TOKEN_BALANCE` of `TOKEN_MINT` before they can sit or Bet Behind. Phantom users: the sign-in wallet. Username accounts: the wallet they deposit from (proven by their first deposit) |
+| Accounts | `server/auth.js` | Phantom sign-in, or username + password (scrypt). No email, no recovery. Guests watch and chat only |
+| Profiles and holder perks | `server/players.js`, `public/profile.js` | Avatar, name, stats; tier badges on seats and in chat, VIP seat, optional cashback per tier |
+| Free-bet drops | `server/drops.js` | Random free bets for seated holders. Bet-only money: wins pay the winnings, the free stake is never paid out. Settings and "drop now" on `/admin` |
 | Cashier | `server/payments.js`, `server/solanaTx.js`, `public/wallet.js`, `public/admin.html` | SOL deposits verified on chain, withdrawals to the player's own wallet, admin approval above a threshold |
 | Bankroll limits | `server/bankroll.js`, `public/risk.js`, `server/sweep.js` | Max bet and round cap from the house wallet each round, risk estimate on the admin page, creator-fee sweep |
 | Player protection | `server/compliance.js` | Deposit and loss limits, breaks, age confirmation, reality checks; geo-blocking and KYC hooks (off) |
@@ -59,8 +62,8 @@ If the dealer makes a mistake: **Undo** works during the first deal; after that,
 Copy `.env.example` to `.env` and edit. The main switches:
 
 - `DEALER_PIN`: change it before going live.
-- `GATE_ENABLED=true` and `TOKEN_MINT=<your mint>`: only token holders can sit. Anyone can watch and chat.
-- `ALLOW_GUESTS=false`: wallet required to sit.
+- `TOKEN_MINT=<your mint>`: only token holders can sit and bet (set `GATE_ENABLED=false` to open it to every signed-in player). Guests can watch and chat, never play.
+- `ALLOW_GUESTS=false`: hides the guest option, so chatting needs an account too.
 - `AUTO_DEAL=false`: a human dealer enters every card.
 - `STREAM_WHEP_URL`: your live video. Empty shows the "studio warming up" placeholder.
 

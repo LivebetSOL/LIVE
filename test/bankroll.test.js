@@ -21,7 +21,7 @@ function playTable(extra = {}) {
   const auth = new Auth(db, ledger);
   const cfg = { ...config, autoDeal: false, bettingSeconds: 999, decisionSeconds: 999, resultSeconds: 999, currency: 'PLAY' };
   const table = new Table({ db, ledger, config: cfg, ...extra });
-  const [a, b, c] = ['Alice', 'Bob', 'Cat'].map((n) => auth.guest(n).user);
+  const [a, b, c] = ['Alice', 'Bob', 'Cat'].map((n) => auth.register(n, 'password').user);
   return { db, ledger, table, a, b, c };
 }
 

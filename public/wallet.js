@@ -36,7 +36,7 @@
   }
 
   async function open(which) {
-    if (!me || me.user.guest) return toast('Connect your Phantom wallet first.');
+    if (!me || me.user.guest) return window.BJ.showLogin?.();
     tab = which || tab;
     $('cashier').classList.remove('hidden');
     await refresh();
@@ -69,8 +69,22 @@
     }
     const breakOn = L.excludedUntil > Date.now();
     const breakNote = breakOn ? `<p class="note warn">Your break is on until ${new Date(L.excludedUntil).toLocaleString()}. You can still withdraw.</p>` : '';
-    if (tab === 'deposit') {
-      body.innerHTML = `${breakNote}
+    if (tab === 'deposit' && data.kind === 'account' && !data.wallet) {
+      body.innerHTML = `${breakNote}<p>Which wallet will you deposit from?</p>
+        <p class="note">Use the wallet that holds the token. Your first deposit from it locks it to your account: we check it for the token, and withdrawals go back to it.</p>
+        <input id="fundIn" class="addr" placeholder="Solana wallet address" spellcheck="false" autocomplete="off">
+        <button class="btn gold" id="fundBtn">Save wallet</button>
+        <button class="btn" id="fundPhantom">Use my Phantom wallet</button>`;
+      $('fundBtn').onclick = () => setFunding($('fundIn').value.trim());
+      $('fundPhantom').onclick = async () => {
+        const provider = window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null);
+        if (!provider) return window.open('https://phantom.app/', '_blank', 'noopener');
+        try { const { publicKey } = await provider.connect(); setFunding(publicKey.toString()); } catch (e) { toast(e.message || 'Cancelled.'); }
+      };
+    } else if (tab === 'deposit') {
+      const lockNote = data.kind === 'account' && !data.fundingVerified
+        ? `<p class="note">Your first deposit from ${esc(short(data.wallet))} locks this wallet to your account. <a href="#" id="fundChange">Use another wallet</a></p>` : '';
+      body.innerHTML = `${breakNote}${lockNote}
         <label class="lbl">Amount</label>
         <div class="amt"><input id="depAmt" type="number" min="${data.minDeposit}" step="0.01" value="0.1"><span>SOL</span></div>
         <div class="quick">${[0.1, 0.5, 1, 2].map((v) => `<button data-v="${v}">${v}</button>`).join('')}</div>
@@ -79,12 +93,13 @@
         <details class="manual"><summary>Send by hand instead</summary><p>Send from your connected wallet <b>${esc(short(data.wallet))}</b> only, to:</p><code>${esc(data.house || 'not set up')}</code><p class="note">Transfers from any other wallet can't be matched to you automatically.</p></details>`;
       body.querySelectorAll('.quick button').forEach((b) => (b.onclick = () => ($('depAmt').value = b.dataset.v)));
       $('depBtn').onclick = deposit;
+      if ($('fundChange')) $('fundChange').onclick = (e) => { e.preventDefault(); data.wallet = null; render(); };
     } else if (tab === 'withdraw') {
       body.innerHTML = `<label class="lbl">Amount</label>
         <div class="amt"><input id="wdAmt" type="number" min="${data.minWithdraw}" step="0.01" value="${Math.max(0, Math.floor((data.balance / LAMPORTS) * 100) / 100)}"><span>SOL</span></div>
-        <button class="btn gold" id="wdBtn">Withdraw to ${esc(short(data.wallet))}</button>
-        <p class="note">Payouts go only to the wallet you signed in with. Up to ${data.withdrawAutoMax} SOL is sent automatically; larger amounts are checked by the team first. Daily limit ${data.withdrawDailyMax || 'none'} SOL.</p>`;
-      $('wdBtn').onclick = withdraw;
+        ${data.payoutWallet ? `<button class="btn gold" id="wdBtn">Withdraw to ${esc(short(data.payoutWallet))}</button>` : '<p class="note warn">Withdrawals go back to the wallet you deposit from. Make a deposit first.</p>'}
+        <p class="note">Payouts go only to ${data.kind === 'account' ? 'the wallet your deposits came from' : 'the wallet you signed in with'}. Up to ${data.withdrawAutoMax} SOL is sent automatically; larger amounts are checked by the team first. Daily limit ${data.withdrawDailyMax || 'none'} SOL.</p>`;
+      if ($('wdBtn')) $('wdBtn').onclick = withdraw;
     } else if (tab === 'limits') {
       const f = (k) => (L[k] === null || L[k] === undefined ? '' : L[k] / LAMPORTS);
       const pend = L.pending ? `<p class="note">Higher limits you asked for start ${new Date(L.pendingFrom).toLocaleString()}.</p>` : '';
@@ -108,15 +123,31 @@
     }
   }
 
+  async function setFunding(wallet) {
+    try {
+      await api('/api/funding-wallet', { wallet });
+      toast('Wallet saved. Now deposit from it.', 'win');
+    } catch (e) {
+      toast(e.message, 'lose');
+    }
+    refresh();
+  }
+
   async function deposit() {
     const btn = $('depBtn');
     const provider = window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null);
     if (!provider) return window.open('https://phantom.app/', '_blank', 'noopener');
     btn.disabled = true;
     try {
+      const { publicKey } = await provider.connect({ onlyIfTrusted: false });
+      const pk = publicKey.toString();
+      if (pk !== data.wallet) {
+        // Accounts: switch the not-yet-locked deposit wallet to the one open in Phantom.
+        if (data.kind === 'account' && !data.fundingVerified) await api('/api/funding-wallet', { wallet: pk });
+        else throw new Error(`Switch Phantom to ${short(data.wallet)} first.`);
+      }
       btn.textContent = 'Preparing…';
       const prep = await api('/api/deposit/prepare', { amount: Number($('depAmt').value) });
-      await provider.connect({ onlyIfTrusted: false });
       btn.textContent = 'Approve in Phantom…';
       const { signature } = await provider.request({ method: 'signAndSendTransaction', params: { message: prep.transaction } });
       btn.textContent = 'Waiting for the network…';
