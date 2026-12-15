@@ -555,3 +555,18 @@ table.hist-t a { color: var(--cyan); }
 .modal { place-items: start center; padding-top: max(24px, 8vh); box-sizing: border-box; }
 .modal-card { max-height: calc(100vh - max(24px, 8vh) - 24px); overflow-y: auto; }
 @media (max-width: 760px) { .modal { padding-top: 12px; } .modal-card { max-height: calc(100vh - 24px); } }
+
+/* chips that can't be bet right now (above the max bet or the balance) */
+.chip.off { cursor: not-allowed; transform: none; }
+.chip.off .chipface { filter: grayscale(1) brightness(.45); opacity: .55; box-shadow: none; }
+.chip.off:hover { transform: none; }
+
+/* cashier: SOL / USDC switch and the swap note */
+#cashBody .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: rgba(0,0,0,.3); padding: 4px; border-radius: 12px; margin: 12px 0 10px; }
+#cashBody .seg button { background: none; border: 0; border-radius: 9px; padding: 8px 0; font: 600 13px var(--display); color: var(--muted); }
+#cashBody .seg button.on { background: rgba(255, 61, 240, .14); color: #fff; box-shadow: inset 0 0 0 1px rgba(255, 61, 240, .5); }
+#cashBody .swapnote { position: relative; font-size: 12.5px; line-height: 1.45; color: #d8e6ff; background: linear-gradient(90deg, rgba(39, 117, 202, .22), rgba(34, 229, 255, .08)); border: 1px solid rgba(39, 160, 255, .45); border-radius: 12px; padding: 10px 12px 10px 40px; margin-bottom: 12px; }
+#cashBody .swapnote::before { content: '⇄'; position: absolute; left: 12px; top: 9px; font: 700 17px var(--display); color: #4fb3ff; }
+#cashBody .swapnote b { color: #fff; display: block; margin-bottom: 2px; }
+#cashBody .swapnote.usdc::before { content: '$'; left: 15px; }
+#cashBody .amt .pre { color: #fff; font-size: 22px; }

@@ -1,13 +1,15 @@
 // Player protection and compliance hooks for real-money play.
 // Everything here is switched by config: geo-blocking and KYC are off by default and are only hooks;
 // player-set limits, cool-off and self-exclusion work out of the box.
+import { CURRENCIES } from './currencies.js';
+
 const DAY = 86_400_000;
 const WINDOWS = { day: DAY, week: 7 * DAY, month: 30 * DAY };
 const GAME_REASONS = ['bet', 'bet-cancel', 'behind', 'behind-cancel', 'double', 'split', 'payout', 'void-refund'];
 const LIMIT_KEYS = ['deposit_day', 'deposit_week', 'deposit_month', 'loss_day', 'loss_week', 'loss_month'];
 
 export class Compliance {
-  constructor({ db, config, currency = 'SOL', now = () => Date.now() }) {
+  constructor({ db, config, currency = 'USDC', now = () => Date.now() }) {
     this.db = db;
     this.cfg = config;
     this.currency = currency;
@@ -64,7 +66,7 @@ export class Compliance {
     return out;
   }
 
-  /** Set limits (lamports, null = no limit). Lower limits apply now; higher or removed ones after the delay. */
+  /** Set limits (minor units of the table currency, null = no limit). Lower limits apply now; higher or removed ones after the delay. */
   setLimits(userId, wanted) {
     const r = this.row(userId);
     const now = {};
@@ -141,14 +143,14 @@ export class Compliance {
     }
   }
 
-  checkDeposit(userId, lamports, country) {
+  checkDeposit(userId, amount, country) {
     this.canPlay(userId, country);
     const r = this.row(userId);
     for (const w of Object.keys(WINDOWS)) {
       const lim = r['deposit_' + w];
-      if (lim !== null && lim !== undefined && this.deposited(userId, WINDOWS[w]) + lamports > lim) throw new Error(`That would go over your ${w === 'day' ? 'daily' : w + 'ly'} deposit limit.`);
+      if (lim !== null && lim !== undefined && this.deposited(userId, WINDOWS[w]) + amount > lim) throw new Error(`That would go over your ${w === 'day' ? 'daily' : w + 'ly'} deposit limit.`);
     }
-    const site = Math.round(this.cfg.maxDepositPerDay * 1e9);
-    if (site > 0 && this.deposited(userId, DAY) + lamports > site) throw new Error('That is over the daily deposit cap.');
+    const site = Math.round(this.cfg.maxDepositPerDay * 10 ** (CURRENCIES[this.currency]?.decimals ?? 6));
+    if (site > 0 && this.deposited(userId, DAY) + amount > site) throw new Error('That is over the daily deposit cap.');
   }
 }

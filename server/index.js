@@ -20,15 +20,23 @@ import { bonusOf } from './currencies.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, tokenSupply } = {}) {
+export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSupply } = {}) {
   const db = openDb(cfg.dbPath);
   const ledger = new Ledger(db);
   const auth = new Auth(db, ledger);
   const chat = new Chat({ db, config: cfg });
   const real = !!CURRENCIES[cfg.currency]?.real;
+  if (real && cfg.currency !== 'USDC') throw new Error('Real-money tables run in USDC: set CURRENCY=USDC (players can still deposit SOL).');
   const compliance = new Compliance({ db, config: cfg, currency: cfg.currency });
-  const payments = new Payments({ db, ledger, compliance, config: cfg, rpc, onBalance: (uid) => pushBalance(uid) });
-  const bankroll = new Bankroll({ db, config: cfg, payments, fetchPrice });
+  const payments = new Payments({
+    db, ledger, compliance, config: cfg, rpc, swapper,
+    onBalance: (uid) => pushBalance(uid),
+    onDeposit: (uid, d) => {
+      const text = d.status === 'swapping' ? `${+(d.lamports / 1e9).toFixed(4)} SOL received. Swapping it to USDC…` : `Deposit received: $${(d.credited / 1e6).toFixed(2)}${d.asset === 'SOL' ? ' (SOL swapped to USDC)' : ''}`;
+      for (const s of socketsByUser.get(uid) || []) s.emit('event', { type: 'toast', text, kind: d.status === 'credited' ? 'win' : '' });
+    },
+  });
+  const bankroll = new Bankroll({ db, config: cfg, payments });
   const sweeper = new Sweeper({ db, config: cfg, payments });
   const players = new Players({ db, ledger, config: cfg, real, tokenBalance, tokenSupply });
   payments.onFundingVerified = (uid) => {
@@ -103,7 +111,7 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
 
   const drops = new Drops({
     db, ledger, config: cfg, table, players,
-    priceUsd: () => bankroll.solUsd(),
+    priceUsd: () => null, // drops are in dollars
     onDrop: (d) => {
       pushBalance(d.userId);
       io.emit('drop', { userId: d.userId, name: d.name, amount: d.amount });
@@ -115,7 +123,7 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
   const fmtMinor = (m) => {
     const c = CURRENCIES[cfg.currency];
     const v = m / 10 ** c.decimals;
-    return c.code === 'PLAY' ? `${+v.toFixed(2)} chips` : `${+v.toFixed(4)} ${c.code}`;
+    return c.symbol === '$' ? `$${v.toFixed(2)}` : `${+v.toFixed(4)} ${c.code}`;
   };
   if (!rpc) setInterval(() => { try { drops.tick(); } catch (e) { console.warn('drops:', e.message); } }, 5_000).unref();
 
@@ -253,14 +261,15 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
     return Promise.resolve().then(fn).finally(() => busy.delete(u.id));
   };
 
-  app.get('/api/wallet', api((req) => {
+  app.get('/api/wallet', api(async (req) => {
     const u = sessionUser(req);
-    const dep = !u.wallet && payments.enabled ? payments.depositAddress(u) : null;
-    return { ...payments.info(), depositAddress: dep?.address || null, wallet: u.wallet || (u.funding_verified ? u.funding_wallet : null), kind: players.kind(u), fundingVerified: !!u.funding_verified, payoutWallet: players.payoutWallet(u), balance: ledger.balance(u.id, cfg.currency), limits: compliance.limits(u.id), ...payments.history(u.id) };
+    const dep = payments.enabled ? payments.depositAddress(u) : null;
+    const solUsd = await payments.swapper.solUsd().catch(() => null);
+    return { ...payments.info(), solUsd, depositAddress: dep?.address || null, wallet: u.wallet || (u.funding_verified ? u.funding_wallet : null), kind: players.kind(u), fundingVerified: !!u.funding_verified, payoutWallet: players.payoutWallet(u), balance: ledger.balance(u.id, cfg.currency), limits: compliance.limits(u.id), ...payments.history(u.id) };
   }));
   app.post('/api/deposit/prepare', api((req, b) => {
     const u = sessionUser(req);
-    return payments.prepareDeposit(u, b.amount, countryByUser.get(u.id), String(b.from || ''));
+    return payments.prepareDeposit(u, b.amount, countryByUser.get(u.id), String(b.from || ''), b.asset === 'USDC' ? 'USDC' : 'SOL');
   }));
   app.post('/api/deposit/confirm', api((req, b) => {
     const u = sessionUser(req);
@@ -269,7 +278,7 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
   app.post('/api/withdraw', api((req, b) => {
     const u = sessionUser(req);
     if (table.seatOf(u.id) !== -1 && table.phase !== 'IDLE' && table.phase !== 'BETTING') throw new Error('Wait for the round to finish.');
-    return payments.requestWithdrawal(u, b.amount);
+    return payments.requestWithdrawal(u, b.amount, b.asset === 'SOL' ? 'SOL' : 'USDC');
   }));
   app.post('/api/limits', api((req, b) => compliance.setLimits(sessionUser(req).id, b)));
   app.post('/api/break', api((req, b) => {
@@ -293,6 +302,7 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
     };
   }));
   app.post('/api/admin/withdrawals/:id/approve', api((req) => (admin(req), payments.approve(Number(req.params.id)), { ok: true })));
+  app.post('/api/admin/deposits/:id/resolve', api((req, b) => (admin(req), payments.resolveDeposit(Number(req.params.id), b.usd))));
   app.post('/api/admin/withdrawals/:id/reject', api((req, b) => (admin(req), payments.reject(Number(req.params.id), b.note), { ok: true })));
   // KYC hook: a verification provider's webhook (or the admin) would set the level here.
   app.post('/api/admin/kyc', api((req, b) => {
@@ -321,12 +331,14 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
     t.unref();
   }
   if (real && sweeper.enabled && !rpc) {
-    const t = setInterval(() => sweeper.run().catch((e) => console.warn('sweep:', e.message)), cfg.sweepMinutes * 60_000);
+    const t = setInterval(async () => {
+      await sweeper.run().catch((e) => console.warn('sweep:', e.message));
+      await payments.convertSol('bankroll').catch((e) => console.warn('convert:', e.message)); // creator fees -> USDC
+    }, cfg.sweepMinutes * 60_000);
     t.unref();
   }
   if (real && payments.enabled && !rpc) {
     const scan = setInterval(() => {
-      payments.scan().catch((e) => console.warn('deposit scan:', e.message));
       payments.scanDepositAddresses().catch((e) => console.warn('deposit address scan:', e.message));
     }, cfg.depositScanSeconds * 1000);
     const pay = setInterval(() => payments.processWithdrawals().catch((e) => console.warn('withdrawals:', e.message)), 20_000);
@@ -515,7 +527,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(`  Dealer console: http://localhost:${config.port}/dealer   (PIN from DEALER_PIN)`);
     if (config.dealerPin === '1234') console.log('  WARNING: change DEALER_PIN before going live.');
     if (CURRENCIES[config.currency]?.real) {
-      console.log(`  SOL cashier on ${config.solanaNetwork}. Admin: http://localhost:${config.port}/admin`);
+      console.log(`  USDC cashier on ${config.solanaNetwork} (SOL deposits: ${config.swapMode === 'jupiter' ? 'swapped with Jupiter' : 'simulated swap, devnet only'}). Admin: http://localhost:${config.port}/admin`);
       if (!config.houseSecretKey) console.log('  WARNING: HOUSE_SECRET_KEY is empty, deposits and withdrawals are off. Run: npm run house');
       else if (!config.playerFundsSecretKey) console.log('  WARNING: PLAYER_FUNDS_SECRET_KEY is empty, so player money and the house bankroll share one wallet. Run: npm run house');
       if (!config.adminToken) console.log('  WARNING: ADMIN_TOKEN is empty, the admin page is off.');

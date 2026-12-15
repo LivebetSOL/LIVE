@@ -11,7 +11,7 @@
   "scripts": {
     "start": "node --no-warnings server/index.js",
     "dev": "node --no-warnings --watch server/index.js",
-    "test": "node --no-warnings --test test/*.test.js",
+    "test": "PLAY_STARTING_BALANCE=1000 MIN_BET=1 MAX_BET=500 node --no-warnings --test test/*.test.js",
     "demo": "sh demo/build.sh",
     "house": "node --no-warnings scripts/house-wallet.js"
   },

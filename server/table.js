@@ -66,7 +66,8 @@ export class Table {
   }
 
   _checkAmount(amount) {
-    const fmtM = (m) => +(m / 10 ** CURRENCIES[this.currency].decimals).toFixed(4);
+    const c = CURRENCIES[this.currency];
+    const fmtM = (m) => (c.symbol === '$' ? '$' + (m / 10 ** c.decimals).toFixed(2) : +(m / 10 ** c.decimals).toFixed(4));
     if (!Number.isInteger(amount) || amount < 0) throw new Error('Bad amount.');
     if (amount > 0 && amount < this.limits.min) throw new Error(`Minimum bet is ${fmtM(this.limits.min)}.`);
     if (amount > this.limits.max) throw new Error(`Maximum bet this round is ${fmtM(this.limits.max)}.`);

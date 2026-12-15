@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Live Blackjack</title>
-  <meta name="claude:search" content="A live-dealer blackjack table preview with seven seats, a chip tray, betting and decision timers, Hit, Stand, Double and Split buttons, table chat and a dealer console. The game runs in the browser with free chips and a few bot players. Neon navy studio with cyan and magenta lights, similar to online live casino blackjack." />
+  <meta name="claude:search" content="A live-dealer blackjack table preview with seven seats, a chip tray, betting and decision timers, Hit, Stand, Double and Split buttons, table chat and a dealer console. The game runs in the browser with a sample cashier (balance in dollars, SOL or USDC deposits) and a few bot players. Neon navy studio with cyan and magenta lights, similar to online live casino blackjack." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@500;600;700;800&display=swap" />
   <link rel="stylesheet" href="/table.css" />
@@ -122,7 +122,7 @@
     <!-- Preview build only: the dealer console in a side panel -->
     <div id="dealerPanel" class="hidden"><button id="dealerClose" title="Close">×</button><iframe id="dealerFrame" title="Dealer console"></iframe></div>
 
-    <!-- Cashier (real-SOL tables only) -->
+    <!-- Cashier (real-money tables, and the sample in the preview) -->
     <div id="cashier" class="modal hidden">
       <div class="modal-card cash-card">
         <button id="cashClose" class="x" title="Close">×</button>

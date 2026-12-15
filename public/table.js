@@ -46,7 +46,7 @@
     $('brandName').textContent = c.brandName;
     $('loginBrand').textContent = c.brandName;
     $('tableName').textContent = c.tableName;
-    $('tableLimits').textContent = `${c.tableName} · Min ${c.minBet} · Max ${c.maxBet} ${c.currency.code === 'PLAY' ? 'chips' : c.currency.code}`;
+    $('tableLimits').textContent = `${c.tableName} · Min ${fmt(Math.round(c.minBet * 10 ** c.currency.decimals), c.currency)} · Max ${fmt(Math.round(c.maxBet * 10 ** c.currency.decimals), c.currency)}`;
     document.title = `${c.brandName} · Live Blackjack`;
     selectedChip = selectedChip ?? c.chips[1] ?? c.chips[0];
     renderChips();
@@ -220,8 +220,8 @@
 
   async function connectPhantom() {
     if (cfg?.demo) {
-      $('loginErr').textContent = 'Wallet sign-in works once this runs on your own server. The preview uses free chips.';
-      return toast('Wallet sign-in works on your own server. This preview uses free chips.');
+      $('loginErr').textContent = 'Wallet sign-in works once this runs on your own server. In the preview, create an account and use the sample deposit.';
+      return toast('Wallet sign-in works on your own server. In the preview, create an account instead.');
     }
     const provider = window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null);
     if (!provider) {
@@ -284,15 +284,31 @@
   }
 
   // ---------- betting ----------
+  /** The largest stake one chip may add right now: the table's max bet, and what the player has. */
+  function chipCap() {
+    let cap = state?.limits?.max ?? minor(cfg.maxBet);
+    if (me && !me.user.guest) cap = Math.min(cap, (me.balance || 0) + (me.bonus || 0));
+    return cap;
+  }
+
+  let chipKey = '';
   function renderChips() {
+    const cap = chipCap();
+    const usable = cfg.chips.filter((c) => minor(c) <= cap);
+    // a chip that can no longer be bet hands the selection to the biggest one that can
+    if (!usable.includes(selectedChip) && usable.length) selectedChip = usable[usable.length - 1];
+    const key = cap + '|' + selectedChip + '|' + cfg.chips.join();
+    if (key === chipKey) return;
+    chipKey = key;
     const tray = $('chipTray');
     tray.innerHTML = '';
     cfg.chips.forEach((c) => {
       const b = document.createElement('button');
-      b.className = 'chip' + (c === selectedChip ? ' sel' : '');
-      b.title = 'Chip ' + c;
+      const off = minor(c) > cap;
+      b.className = 'chip' + (c === selectedChip && !off ? ' sel' : '') + (off ? ' off' : '');
+      b.disabled = off;
+      b.title = off ? `Above the ${fmt(cap, cfg.currency)} you can bet right now` : fmt(minor(c), cfg.currency) + ' chip';
       const face = chipEl(c, cfg.chips);
-      face.querySelector('span').insertAdjacentHTML('beforeend', cfg.currency.code === 'PLAY' ? '<small>chips</small>' : `<small>${cfg.currency.code}</small>`);
       b.appendChild(face);
       b.onclick = () => {
         selectedChip = c;
@@ -710,9 +726,9 @@
     $('betControls').classList.toggle('disabled', !me || !state || state.phase !== 'BETTING');
     if (state?.limits && cfg) {
       const L = state.limits;
-      const unit = cfg.currency.code === 'PLAY' ? ' chips' : '';
-      $('tableLimits').textContent = `${cfg.tableName} · Min ${fmt(L.min, cfg.currency)} · Max ${fmt(L.max, cfg.currency)}${unit}`;
+      $('tableLimits').textContent = `${cfg.tableName} · Min ${fmt(L.min, cfg.currency)} · Max ${fmt(L.max, cfg.currency)}`;
     }
+    renderChips(); // grey out chips above the max bet or the balance
     $('leaveBtn').classList.toggle('hidden', !seated);
     const wb = $('walletBtn');
     if (me && !me.user.guest) {

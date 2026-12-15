@@ -18,7 +18,7 @@
     const el = document.createElement('div');
     const i = Math.max(0, chips.indexOf(value));
     el.className = 'chipface c' + i + (cls ? ' ' + cls : '');
-    el.innerHTML = `<span>${value >= 1000 ? value / 1000 + 'K' : value}</span>`;
+    el.innerHTML = `<span>${value >= 1000 ? value / 1000 + 'K' : value < 1 ? Math.round(value * 100) + '¢' : '$' + value}</span>`;
     return el;
   }
 
@@ -81,8 +81,8 @@
   function fmt(minor, currency) {
     const d = currency ? currency.decimals : 2;
     const v = minor / 10 ** d;
-    const shown = currency && currency.code === 'PLAY' ? Math.round(v * 100) / 100 : v;
-    return (currency?.symbol || '') + shown.toLocaleString(undefined, { maximumFractionDigits: Math.min(d, 4) });
+    if (currency?.symbol === '$') return '$' + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); // dollars: $12.50
+    return (currency?.symbol || '') + v.toLocaleString(undefined, { maximumFractionDigits: Math.min(d, 4) });
   }
 
   function handLabel(value) {

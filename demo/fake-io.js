@@ -6,9 +6,11 @@ import { InsufficientFunds } from '../server/ledger.js';
 import { CURRENCIES, toMinor } from '../server/currencies.js';
 import { handValue, rankOf, cardValue } from '../server/engine.js';
 
+const SOL_USD = 200; // sample SOL price for the preview
 const cfg = {
-  brandName: 'LIVEBET', tableName: 'Table One · preview', currency: 'PLAY', playStartingBalance: 1000,
-  minBet: 1, maxBet: 500, chips: [1, 5, 25, 100, 500], allowGuests: true, gateEnabled: true, tokenMint: '', minHoldPct: 0.1,
+  // Balances in dollars (USDC), as on a real table. Max bet $5 = 2.5% of a $200 bankroll.
+  brandName: 'LIVEBET', tableName: 'Table One · preview', currency: 'USDC',
+  minBet: 0.5, maxBet: 5, chips: [0.5, 1, 5, 10, 25], allowGuests: true, gateEnabled: true, tokenMint: '', minHoldPct: 0.1,
   minTokenBalance: 1, autoDeal: true, autoDealDelayMs: 650, bettingSeconds: 12, decisionSeconds: 12, resultSeconds: 5,
   streamWhepUrl: '', streamHlsUrl: '', chatMaxLength: 200, chatCooldownMs: 1500, chatBannedWords: [], dealerPin: '1234',
   tiers: [
@@ -103,13 +105,13 @@ const chat = new Chat({ db, config: cfg });
 
 function publicConfig() {
   const { dealerPin, ...rest } = cfg;
-  return { ...rest, currency: CURRENCIES.PLAY, demo: true, payments: { network: 'devnet', minAge: 18, limitIncreaseDelayHours: 24 } };
+  return { ...rest, currency: CURRENCIES.USDC, demo: true, payments: { network: 'devnet', minAge: 18, limitIncreaseDelayHours: 24 } };
 }
 
 function newUser(name, guest = true, extra = {}) {
   const u = { id: nextUser++, name, is_guest: guest ? 1 : 0, wallet: null, created_at: Date.now() - Math.random() * 3e9, ...extra };
   users.set(u.id, u);
-  if (!guest) ledger.credit(u.id, 'PLAY', toMinor('PLAY', cfg.playStartingBalance));
+  // New accounts start at $0: the balance is what you deposit.
   return u;
 }
 const newToken = (u) => { const t = 't' + Math.random().toString(36).slice(2); tokens.set(t, u.id); return t; };
@@ -124,9 +126,9 @@ const holderOf = (u) =>
 function walletOf(u) {
   u.deposit_address ||= fakeAddress();
   return {
-    network: 'devnet', minDeposit: 0.01, minWithdraw: 0.01, withdrawAutoMax: 1, withdrawDailyMax: 10, house: null,
+    network: 'devnet', currency: 'USDC', swapMode: 'jupiter', solUsd: SOL_USD, minDeposit: 1, minWithdraw: 2, withdrawAutoMax: 100, withdrawDailyMax: 1000, house: null,
     depositAddress: u.deposit_address, wallet: u.funding_wallet || null, kind: 'account', fundingVerified: !!u.funding_wallet, payoutWallet: u.funding_wallet || null,
-    balance: u.sol || 0,
+    balance: ledger.balance(u.id, 'USDC'),
     limits: { ageConfirmed: true, excludedUntil: 0, pending: null, usage: { day: { deposited: 0, lost: 0 } }, deposit_day: null, deposit_week: null, deposit_month: null, loss_day: null, loss_week: null, loss_month: null },
     deposits: u.deposits || [], withdrawals: u.withdrawals || [],
   };
@@ -178,20 +180,27 @@ window.fetch = (url, opts = {}) => {
     // Sample cashier (the real one runs on your server with SOL on devnet or mainnet).
     if (path === '/api/wallet') return reply(200, walletOf(me));
     if (path === '/api/demo/deposit') {
-      me.sol = (me.sol || 0) + 25e7;
-      me.deposits = [{ signature: null, lamports: 25e7, status: 'credited', created_at: Date.now() }, ...(me.deposits || [])];
+      // SOL is swapped to USDC on arrival (0.25 SOL at the sample price); USDC is credited 1:1.
+      const sol = body.asset !== 'USDC';
+      const credited = sol ? Math.floor(0.25 * SOL_USD * 1e6 * 0.997) : 50e6;
+      ledger.credit(me.id, 'USDC', credited);
+      me.deposits = [{ signature: null, asset: sol ? 'SOL' : 'USDC', amount_in: sol ? 25e7 : 50e6, credited, status: 'credited', created_at: Date.now() }, ...(me.deposits || [])];
       if (!me.funding_wallet) Object.assign(me, { funding_wallet: fakeAddress(), tier: 'Gold', share: 0.62 });
       toUser(me.id, 'event', { type: 'holder', ...holderOf(me) });
-      return reply(200, { ok: true });
+      toUser(me.id, 'event', { type: 'balance', balance: ledger.balance(me.id, 'USDC'), bonus: ledger.balance(me.id, 'USDC_BONUS') });
+      return reply(200, { ok: true, credited });
     }
     if (path === '/api/deposit/prepare') throw new Error('Phantom deposits work on your own server. In the preview, use the sample deposit button.');
     if (path === '/api/withdraw') {
       if (!me.funding_wallet) throw new Error('Withdrawals go back to the wallet you deposit from. Make a deposit first.');
-      const l = Math.round(Number(body.amount) * 1e9);
-      if (!(l > 0) || l > (me.sol || 0)) throw new Error('Not enough balance.');
-      me.sol -= l;
-      me.withdrawals = [{ id: 1, lamports: l, status: 'queued', signature: null, created_at: Date.now() }, ...(me.withdrawals || [])];
-      return reply(200, { status: 'queued', lamports: l });
+      const a = Math.round(Number(body.amount) * 1e6);
+      if (!(a >= 2e6)) throw new Error('Minimum withdrawal is $2.');
+      if (table.seatOf(me.id) !== -1 && !['IDLE', 'BETTING'].includes(table.phase)) throw new Error('Wait for the round to finish.');
+      ledger.debit(me.id, 'USDC', a);
+      const asset = body.asset === 'SOL' ? 'SOL' : 'USDC';
+      me.withdrawals = [{ id: 1, asset, amount: a, lamports: asset === 'SOL' ? Math.floor((a / 1e6 / SOL_USD) * 1e9) : null, status: 'queued', signature: null, created_at: Date.now() }, ...(me.withdrawals || [])];
+      toUser(me.id, 'event', { type: 'balance', balance: ledger.balance(me.id, 'USDC'), bonus: ledger.balance(me.id, 'USDC_BONUS') });
+      return reply(200, { status: 'queued', amount: a, asset });
     }
     if (['/api/limits', '/api/break', '/api/confirm-age'].includes(path)) return reply(200, { ok: true, until: Date.now() });
     throw new Error('Not available in the preview.');
@@ -203,7 +212,7 @@ window.fetch = (url, opts = {}) => {
 function handle(sock, ev, p, ack) {
   const me = () => ({
     user: { id: sock.user.id, name: sock.user.name, wallet: null, guest: !!sock.user.is_guest, kind: sock.user.is_guest ? 'guest' : 'account', username: sock.user.username || null, avatar: sock.user.avatar || null, tier: sock.user.tier || null },
-    balance: ledger.balance(sock.user.id, 'PLAY'), bonus: ledger.balance(sock.user.id, 'PLAY_BONUS'),
+    balance: ledger.balance(sock.user.id, 'USDC'), bonus: ledger.balance(sock.user.id, 'USDC_BONUS'),
   });
   const mayPlay = () => {
     if (!sock.user) throw new Error('Sign in first.');
@@ -274,16 +283,16 @@ window.__fakeIo = window.io;
 // ---- free-bet drops (the server picks a random seated holder; the preview drops on you soon after you sit) ----
 let dropTimer = null;
 function giveDrop(u) {
-  ledger.credit(u.id, 'PLAY_BONUS', 500);
-  toUser(u.id, 'event', { type: 'balance', balance: ledger.balance(u.id, 'PLAY'), bonus: ledger.balance(u.id, 'PLAY_BONUS') });
-  broadcast('drop', { userId: u.id, name: u.name, amount: 500 });
-  broadcast('chat', chat.post({ id: 0, name: 'Free bet drop' }, `${u.name} just got a free bet of 5 chips 🎁`, { role: 'system' }));
+  ledger.credit(u.id, 'USDC_BONUS', 5e6);
+  toUser(u.id, 'event', { type: 'balance', balance: ledger.balance(u.id, 'USDC'), bonus: ledger.balance(u.id, 'USDC_BONUS') });
+  broadcast('drop', { userId: u.id, name: u.name, amount: 5e6 });
+  broadcast('chat', chat.post({ id: 0, name: 'Free bet drop' }, `${u.name} just got a free bet of $5.00 🎁`, { role: 'system' }));
 }
 function scheduleDrop(u) {
   if (dropTimer) return;
   dropTimer = setTimeout(function next() {
     const seated = table.seats.filter((s) => s && !s.leaving).map((s) => users.get(s.userId)).filter((x) => x && !x.is_guest);
-    const human = seated.find((x) => x.username && !ledger.balance(x.id, 'PLAY_BONUS'));
+    const human = seated.find((x) => x.username && !ledger.balance(x.id, 'USDC_BONUS'));
     const pick = human && Math.random() < 0.7 ? human : seated[Math.floor(Math.random() * seated.length)];
     if (pick) giveDrop(pick);
     dropTimer = setTimeout(next, 60000 + Math.random() * 60000);
@@ -313,9 +322,9 @@ class Bot {
       setTimeout(() => {
         this.busy = false;
         if (table.phase !== 'BETTING') return;
-        if (ledger.balance(this.user.id, 'PLAY') < 10000) ledger.credit(this.user.id, 'PLAY', 100000);
+        if (ledger.balance(this.user.id, 'USDC') < 50e6) ledger.credit(this.user.id, 'USDC', 200e6);
         const amt = this.style[Math.floor(Math.random() * this.style.length)];
-        try { table.setBet(this.user.id, toMinor('PLAY', amt)); } catch {}
+        try { table.setBet(this.user.id, toMinor('USDC', amt)); } catch {}
       }, 1500 + Math.random() * 5000);
     }
     if (table.phase === 'RESULT' || table.phase === 'IDLE') this.betRound = null;
@@ -345,7 +354,7 @@ class Bot {
     if (Math.random() < 0.3) setTimeout(() => this.say(ev.net > 0 ? ['ez', 'lets gooo', 'nice one', 'ty dealer'][Math.floor(Math.random() * 4)] : LINES[Math.floor(Math.random() * LINES.length)]), 800 + Math.random() * 2500);
   }
 }
-const bots = [new Bot('solwhale', 1, [25, 50, 100], 'Diamond', '🐺'), new Bot('mika', 4, [5, 10, 25], 'Silver', '🦊'), new Bot('degen_42', 6, [1, 5, 5, 10], 'Holder', null)];
+const bots = [new Bot('solwhale', 1, [2, 5, 5], 'Diamond', '🐺'), new Bot('mika', 4, [1, 2, 5], 'Silver', '🦊'), new Bot('degen_42', 6, [0.5, 1, 1, 2], 'Holder', null)];
 bots[0].user.share = 2.75; bots[1].user.share = 0.88; bots[2].user.share = 0.004;
 for (const b of bots) {
   const st = statOf(b.user.id);

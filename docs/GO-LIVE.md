@@ -1,4 +1,4 @@
-# Going live: server, video and the SOL cashier
+# Going live: server, video and the cashier
 
 This is the cheapest setup that works: one small Linux server runs the game, the video relay and the database.
 
@@ -42,56 +42,59 @@ The OBS-to-MediaMTX password step hasn't been tested on a real server yet. If OB
 
 The dealer uses `https://play.yourdomain.com/dealer` on a tablet next to the table to enter each card (PIN in `.env`). Set `AUTO_DEAL=false` in `.env` once a real dealer is dealing.
 
-## 4. SOL cashier (devnet first)
+## 4. Cashier: dollars, SOL and USDC deposits (devnet first)
 
-The table runs with free chips until you switch it to SOL. **Start on devnet**, where SOL is free test money, and play through deposits, bets and withdrawals before using real funds.
+The table runs with free play money until you switch on the cashier. Balances, bets and payouts are in **dollars (USDC)**. Players can deposit **SOL or USDC**:
+
+- **USDC** is credited 1:1.
+- **SOL** is swapped to USDC as soon as it arrives, through Jupiter at the market rate, and the dollars that come out of the swap are credited. The Deposit tab tells players this.
+- **Withdrawals** are paid in USDC, or in SOL if the player picks it (the dollars are swapped to SOL when it's sent).
+
+**Start on devnet**, where everything is free test money. Jupiter doesn't run on devnet, so there SOL deposits are credited at the market price without a real swap (`SWAP_MODE=simulate`); the SOL just stays in the wallet. Devnet USDC comes from https://faucet.circle.com.
 
 1. Make the two wallets:
    ```bash
    cd /opt/live-blackjack && sudo -u casino npm run house
    ```
-   - **House bankroll wallet** (`HOUSE_SECRET_KEY`): the house's own money. Creator fees come in here, and table limits follow its balance.
-   - **Player-funds wallet** (`PLAYER_FUNDS_SECRET_KEY`): deposits come in here and withdrawals go out from here. It holds what players are owed.
+   - **House bankroll wallet** (`HOUSE_SECRET_KEY`): the house's own money, in USDC. Creator fees come in here (and are swapped to USDC), and table limits follow its balance.
+   - **Player-funds wallet** (`PLAYER_FUNDS_SECRET_KEY`): deposits come in here and withdrawals go out from here. It holds what players are owed, in USDC.
 
-   Every `SETTLE_MINUTES` (default 5) the server compares the player-funds wallet with what players are owed. Anything above that is house winnings and moves to the bankroll wallet. If players won, the bankroll tops the player-funds wallet up. Every move is listed on the admin page.
+   Every `SETTLE_MINUTES` (default 5) the server compares the player-funds wallet's USDC with what players are owed. Anything above that is house winnings and moves to the bankroll wallet. If players won, the bankroll tops the player-funds wallet up. Every move is listed on the admin page.
 
    Put the printed lines in `.env`. Anyone with these keys controls the funds, so keep them secret and backed up. Player deposit addresses are derived from the bankroll key, so back that one up first.
-2. Fund the bankroll wallet with test SOL at https://faucet.solana.com (choose devnet), or run `npm run house -- --airdrop`.
+2. Each wallet needs a little SOL for network fees (`HOUSE_RESERVE`, default 0.05 SOL each; it is never swapped). On devnet get it at https://faucet.solana.com or run `npm run house -- --airdrop`. Put some USDC in the bankroll wallet: that's the bankroll.
 3. In `.env` set:
    ```
-   CURRENCY=SOL
+   CURRENCY=USDC
    SOLANA_NETWORK=devnet
-   CHIPS=0.01,0.05,0.1,0.5,1
-   MIN_BET=0.01
-   MAX_BET=2
    ```
-4. `systemctl restart live-blackjack`. In Phantom, switch to devnet (**Settings → Developer settings → Testnet mode**), get test SOL from the faucet, sign in at the table and open **Deposit / Withdraw**.
-5. Watch the cashier at `https://play.yourdomain.com/admin` (paste `ADMIN_TOKEN` from `.env`). It shows the hot wallet balance, what players are owed, and withdrawals waiting for approval.
+4. `systemctl restart live-blackjack`. In Phantom, switch to devnet (**Settings → Developer settings → Testnet mode**), sign in at the table and open **Deposit / Withdraw**.
+5. Watch the cashier at `https://play.yourdomain.com/admin` (paste `ADMIN_TOKEN` from `.env`). It shows both wallets (USDC, plus SOL for fees), what players are owed, withdrawals waiting for approval, and any swap that needs checking.
 
 How the money moves:
-- **Deposits:** the player approves a transfer in Phantom. The server checks it on chain and credits it once, to the wallet that sent it. Transfers sent by hand from the player's own wallet are picked up within about 15 seconds.
-- **Withdrawals:** paid only to the wallet the player signed in with. Up to `WITHDRAW_AUTO_MAX` SOL goes out automatically; anything larger waits for you to approve it in the admin page. A payout that fails on chain is refunded to the player's balance only after its transaction has expired, so it can never be paid twice.
-- **Keep the hot wallet small.** It only needs enough for a day of withdrawals. Keep the rest in a separate wallet that the server doesn't have the key to, and top up by hand. The admin page's "Cover" figure shows the hot wallet balance minus what players are owed.
+- **Deposits:** every player has a personal deposit address (with a QR code). Whatever arrives there is theirs, whichever wallet sent it. For username accounts, the first wallet that pays in is linked for good: the token is checked there and withdrawals go back to it. Later top-ups can come from any wallet. Deposits are moved on to the player-funds wallet automatically.
+- **Swaps:** if Jupiter gives no clear answer (for example the connection drops mid-swap), the deposit or withdrawal is parked as "swap-check" and never repeated on its own. Look at the player-funds wallet on the explorer and settle it on the admin page.
+- **Withdrawals:** paid only to the player's own wallet. Up to `WITHDRAW_AUTO_MAX` dollars goes out automatically; anything larger waits for you to approve it on the admin page. A USDC payout that fails on chain is refunded only after its transaction has expired, so it can never be paid twice. A SOL payout that was already swapped is sent again instead.
+- **Keep the hot wallets small.** They only need enough for a day of withdrawals. Keep the rest in a wallet the server doesn't have the key to.
 
 ### Switching to mainnet
 
-Change `SOLANA_NETWORK=mainnet-beta`, add `ALLOW_MAINNET=true`, use a new house wallet and set `PAYMENTS_RPC_URL` to a paid or free-tier Helius/QuickNode URL. The public RPC rate-limits.
+Change `SOLANA_NETWORK=mainnet-beta`, add `ALLOW_MAINNET=true`, use new wallets and set `PAYMENTS_RPC_URL` to a Helius/QuickNode URL (the public RPC rate-limits). SOL deposits are then really swapped through Jupiter. A free `JUPITER_API_KEY` from https://developers.jup.ag gives a higher rate limit. Do one small real deposit and withdrawal of each kind first: the Jupiter path has only been tested against a simulated Jupiter, not the live one.
 
 ## 5. Table limits from the bankroll
 
-On SOL tables the limits change every round with the house's own money:
+On real-money tables the limits change every round with the house's own money:
 
-- **Bankroll** = bankroll wallet balance, plus or minus the house result not yet settled from the player-funds wallet, minus `HOUSE_RESERVE` per wallet. Between settlements this is the same as (both wallets) − (what players are owed).
-- **Max bet per seat** = bankroll × the % you set on the admin page (default 2.5%: $5 at $200, $25 at $1,000). It never goes below the floor (default $0.10) or above the ceiling (default $100; 0 turns the ceiling off).
+- **Bankroll** = USDC in both wallets − what players are owed. Between settlements this includes the house result still sitting in the player-funds wallet.
+- **Max bet per seat** = bankroll × the % you set on the admin page (default 2.5%: $5 at $200, $25 at $1,000). It never goes below the floor (default $0.50, the smallest chip) or above the ceiling (default $100; 0 turns the ceiling off). Chips above the max bet are greyed out for players.
 - **Round cap** = bankroll × % (default 10%). Everything staked in one round has to fit under it: seats, Bet Behind, doubles and splits. Bets that would go over it are refused.
-- **Inflow boost** (off by default): counts N hours of recent creator-fee income as bankroll.
-- Dollar amounts use the live SOL price from CoinGecko, or the fallback price you set.
+- **Inflow boost** (off by default): counts N hours of recent creator-fee income (after its swap to USDC) as bankroll.
 
 Next to the settings, the admin page estimates how likely the bankroll is to halve within an hour, a day and 30 days. The estimate updates as you change the numbers. It's a rough model, but it shows the trade-off between bigger bets and the chance of the bankroll running dry.
 
 ## 6. Creator fees into the bankroll wallet
 
-Put the token creator wallet's key in `CREATOR_SECRET_KEY`. Every `SWEEP_MINUTES` the server moves everything above `CREATOR_KEEP` from that wallet into the bankroll wallet, and the admin page lists each sweep. Claiming the rewards from Pump.fun or Meteora into the creator wallet is still a step you do on their site. Each platform does it differently, and an automatic claim needs testing on your actual token first. The code has a hook for it (`claimers` in `server/sweep.js`).
+Put the token creator wallet's key in `CREATOR_SECRET_KEY`. Every `SWEEP_MINUTES` the server moves everything above `CREATOR_KEEP` from that wallet into the bankroll wallet, then swaps the bankroll wallet's SOL above `HOUSE_RESERVE` to USDC (mainnet). The admin page lists each sweep. Claiming the rewards from Pump.fun or Meteora into the creator wallet is still a step you do on their site. Each platform does it differently, and an automatic claim needs testing on your actual token first. The code has a hook for it (`claimers` in `server/sweep.js`).
 
 ## 7. Player protection settings
 
@@ -102,10 +105,10 @@ These are in `.env`:
 | Player limits | on | Players set daily/weekly/monthly deposit and loss limits in the cashier. Lower limits apply straight away; higher ones after `LIMIT_INCREASE_DELAY_HOURS` (24). |
 | Breaks | on | 24 hours to 6 months. The player can't bet or deposit until the break ends, and it can't be shortened. Withdrawals still work. |
 | `REALITY_CHECK_MINUTES` | 60 | Reminds players how long they've been at the table. 0 turns it off. |
-| `MIN_AGE` | 18 | Players confirm their age once before playing for SOL. |
-| `MAX_DEPOSIT_PER_DAY` | 0 (none) | Site-wide daily deposit cap per player, in SOL. |
-| `WITHDRAW_DAILY_MAX` | 10 | SOL per player per 24 hours. |
+| `MIN_AGE` | 18 | Players confirm their age once before playing for real money. |
+| `MAX_DEPOSIT_PER_DAY` | 0 (none) | Site-wide daily deposit cap per player, in dollars. |
+| `WITHDRAW_DAILY_MAX` | 1000 | Dollars per player per 24 hours. |
 | `GEO_BLOCK_ENABLED` / `BLOCKED_COUNTRIES` | off | Blocks real-money play from listed countries, using Cloudflare's `CF-IPCountry` header. |
-| `KYC_ENABLED` | off | Hook only. When a verification provider is added, it sets each player's level through `POST /api/admin/kyc`, and players below level 1 can't play for SOL. |
+| `KYC_ENABLED` | off | Hook only. When a verification provider is added, it sets each player's level through `POST /api/admin/kyc`, and players below level 1 can't play for real money. |
 
 Every deposit, withdrawal, limit change and break is written to the `audit` table.

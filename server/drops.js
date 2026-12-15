@@ -46,7 +46,7 @@ export class Drops {
 
   /** Drop size in minor units of the table currency, or null if there is no price. */
   amountMinor(usd) {
-    if (this.cfg.currency === 'PLAY') return toMinor('PLAY', usd);
+    if (['PLAY', 'USDC'].includes(this.cfg.currency)) return toMinor(this.cfg.currency, usd); // dollar currencies
     const p = this.priceUsd();
     if (!p) return null;
     return toMinor(this.cfg.currency, usd / p);

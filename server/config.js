@@ -31,12 +31,13 @@ export const config = {
   decisionSeconds: num(env.DECISION_SECONDS, 15),
   resultSeconds: num(env.RESULT_SECONDS, 6),
 
-  // Currency. PLAY is the only one wired up end to end. SOL and TOKEN are pluggable (server/currencies.js).
+  // Currency. USDC = real money (balances in dollars; players deposit SOL or USDC, SOL is swapped to USDC).
+  // PLAY = free play money for testing, shown in $ too.
   currency: env.CURRENCY || 'PLAY',
-  playStartingBalance: num(env.PLAY_STARTING_BALANCE, 1000),
-  minBet: num(env.MIN_BET, 1),
-  maxBet: num(env.MAX_BET, 500),
-  chips: (env.CHIPS || '1,5,25,100,500').split(',').map(Number),
+  playStartingBalance: num(env.PLAY_STARTING_BALANCE, 100),
+  minBet: num(env.MIN_BET, 0.5),
+  maxBet: num(env.MAX_BET, 25), // fixed max for PLAY tables; USDC tables follow the bankroll (DYNAMIC_LIMITS)
+  chips: (env.CHIPS || '0.5,1,5,10,25').split(',').map(Number), // chips above the current max bet are greyed out
 
   // Who can take a seat
   // Guests can always watch and chat. They can never sit or bet.
@@ -51,7 +52,8 @@ export const config = {
   vipMinTier: env.VIP_MIN_TIER || 'Gold',
   solanaRpcUrl: env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
 
-  // ---------- Real SOL betting (set CURRENCY=SOL) ----------
+  // ---------- Real-money betting (set CURRENCY=USDC) ----------
+  // Amounts below are in dollars unless they say SOL.
   // Network defaults to devnet (test SOL, no value). Mainnet also needs ALLOW_MAINNET=true.
   solanaNetwork: env.SOLANA_NETWORK || 'devnet',
   allowMainnet: bool(env.ALLOW_MAINNET, false),
@@ -62,26 +64,33 @@ export const config = {
   // Empty = one wallet for both (older setups).
   playerFundsSecretKey: env.PLAYER_FUNDS_SECRET_KEY || '',
   settleMinutes: num(env.SETTLE_MINUTES, 5),
-  settleMin: num(env.SETTLE_MIN, 0.01), // SOL; smaller differences wait for the next settlement
+  settleMin: num(env.SETTLE_MIN, 1), // $; smaller differences wait for the next settlement
+  usdcMint: env.USDC_MINT || '', // empty = Circle USDC for SOLANA_NETWORK
+  // SOL deposits are swapped to USDC through Jupiter (mainnet). 'simulate' credits at the market price without
+  // swapping (the default on devnet, where Jupiter does not run). The SOL then stays in the player-funds wallet.
+  swapMode: env.SWAP_MODE || '',
+  jupiterApiKey: env.JUPITER_API_KEY || '', // optional (keyless works at a low rate); free keys at developers.jup.ag
+  swapSlippageBps: num(env.SWAP_SLIPPAGE_BPS, 100),
+  solUsdFallback: num(env.SOL_USD_FALLBACK, 150), // only if no price source answers
   depositCommitment: env.DEPOSIT_COMMITMENT || 'finalized',
   depositScanSeconds: num(env.DEPOSIT_SCAN_SECONDS, 15),
-  minDeposit: num(env.MIN_DEPOSIT, 0.01), // SOL
-  minWithdraw: num(env.MIN_WITHDRAW, 0.01), // SOL
-  withdrawAutoMax: num(env.WITHDRAW_AUTO_MAX, 1), // SOL; larger withdrawals wait for admin approval
-  withdrawDailyMax: num(env.WITHDRAW_DAILY_MAX, 10), // SOL per player per 24 h, 0 = no cap
-  houseReserve: num(env.HOUSE_RESERVE, 0.01), // SOL kept in the hot wallet for fees
+  minDeposit: num(env.MIN_DEPOSIT, 1), // $ (SOL deposits: their value)
+  minWithdraw: num(env.MIN_WITHDRAW, 2), // $
+  withdrawAutoMax: num(env.WITHDRAW_AUTO_MAX, 100), // $; larger withdrawals wait for admin approval
+  withdrawDailyMax: num(env.WITHDRAW_DAILY_MAX, 1000), // $ per player per 24 h, 0 = no cap
+  houseReserve: num(env.HOUSE_RESERVE, 0.05), // SOL kept in each wallet for network fees (never swapped)
   adminToken: env.ADMIN_TOKEN || '', // for /admin; empty disables the admin API
-  creatorSecretKey: env.CREATOR_SECRET_KEY || '', // token creator wallet: its SOL is swept to the house wallet
+  creatorSecretKey: env.CREATOR_SECRET_KEY || '', // token creator wallet: its SOL is swept to the bankroll wallet and swapped to USDC
   sweepMinutes: num(env.SWEEP_MINUTES, 10),
   sweepMin: num(env.SWEEP_MIN, 0.05), // SOL; smaller amounts wait for the next sweep
   creatorKeep: num(env.CREATOR_KEEP, 0.01), // SOL left in the creator wallet for fees
-  dynamicLimits: bool(env.DYNAMIC_LIMITS, true), // SOL tables: limits follow the bankroll (settings at /admin)
+  dynamicLimits: bool(env.DYNAMIC_LIMITS, true), // USDC tables: limits follow the bankroll (settings at /admin)
 
   // ---------- Player protection and compliance hooks ----------
   geoBlockEnabled: bool(env.GEO_BLOCK_ENABLED, false), // off for now
   blockedCountries: (env.BLOCKED_COUNTRIES || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
   kycEnabled: bool(env.KYC_ENABLED, false), // hook only, no provider wired yet
-  maxDepositPerDay: num(env.MAX_DEPOSIT_PER_DAY, 0), // SOL, 0 = no site-wide cap (players can still set their own)
+  maxDepositPerDay: num(env.MAX_DEPOSIT_PER_DAY, 0), // $, 0 = no site-wide cap (players can still set their own)
   limitIncreaseDelayHours: num(env.LIMIT_INCREASE_DELAY_HOURS, 24),
   realityCheckMinutes: num(env.REALITY_CHECK_MINUTES, 60),
   minAge: num(env.MIN_AGE, 18),
@@ -106,6 +115,12 @@ export const RPC_BY_NETWORK = {
   'mainnet-beta': 'https://api.mainnet-beta.solana.com',
 };
 config.paymentsRpcUrl ||= RPC_BY_NETWORK[config.solanaNetwork] || RPC_BY_NETWORK.devnet;
+export const USDC_MINTS = {
+  'mainnet-beta': 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+  devnet: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', // Circle devnet USDC (faucet.circle.com)
+};
+config.usdcMint ||= USDC_MINTS[config.solanaNetwork] || USDC_MINTS.devnet;
+config.swapMode ||= config.solanaNetwork === 'mainnet-beta' ? 'jupiter' : 'simulate';
 
 function parseTiers(s) {
   return s.split(',').map((t) => {

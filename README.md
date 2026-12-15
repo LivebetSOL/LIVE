@@ -2,7 +2,7 @@
 
 A live-dealer blackjack table for your own website: a real dealer on camera, players betting from their browser, live chat, and seats for holders of your Solana token.
 
-It runs with **free play chips** by default. Set `CURRENCY=SOL` to switch on the SOL cashier (deposits with Phantom, withdrawals, player limits). It runs on **devnet** unless you change it. See [docs/GO-LIVE.md](docs/GO-LIVE.md) for the server, the camera and the cashier.
+It runs with **free play money** by default. Set `CURRENCY=USDC` to switch on the real cashier: balances in dollars, deposits in SOL or USDC (SOL is swapped to USDC through Jupiter on arrival), withdrawals in USDC or SOL, player limits. It runs on **devnet** unless you change it. See [docs/GO-LIVE.md](docs/GO-LIVE.md) for the server, the camera and the cashier.
 
 ## Try it locally
 
@@ -32,7 +32,7 @@ Run the tests with `npm test`.
 | Accounts | `server/auth.js` | Phantom sign-in, or username + password (scrypt). No email, no recovery. Guests watch and chat only |
 | Profiles and holder perks | `server/players.js`, `public/profile.js` | Avatar, name, stats; tier badges on seats and in chat, VIP seat, optional cashback per tier |
 | Free-bet drops | `server/drops.js` | Random free bets for seated holders. Bet-only money: wins pay the winnings, the free stake is never paid out. Settings and "drop now" on `/admin` |
-| Cashier | `server/payments.js`, `server/solanaTx.js`, `public/wallet.js`, `public/admin.html` | SOL deposits verified on chain, withdrawals to the player's own wallet, admin approval above a threshold |
+| Cashier | `server/payments.js`, `server/swap.js`, `server/solanaTx.js`, `public/wallet.js`, `public/admin.html` | SOL and USDC deposits to personal addresses, SOL swapped to USDC (Jupiter), withdrawals in USDC or SOL to the player's own wallet, admin approval above a threshold |
 | Bankroll limits | `server/bankroll.js`, `public/risk.js`, `server/sweep.js` | Max bet and round cap from the house wallet each round, risk estimate on the admin page, creator-fee sweep |
 | Player protection | `server/compliance.js` | Deposit and loss limits, breaks, age confirmation, reality checks; geo-blocking and KYC hooks (off) |
 | Chat | `server/chat.js` | Length limit, slow mode, banned words, dealer can delete and mute |
@@ -73,7 +73,7 @@ One small VPS runs everything. `deploy/install.sh` sets it all up in one command
 
 ## Not built yet
 
-- Betting in your own token (SOL only for now).
+- Betting in your own token (dollars only for now).
 - A KYC provider (the hook is there, switched off).
 - Side bets and insurance (not planned).
 - Several tables at once.

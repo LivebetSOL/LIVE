@@ -6,45 +6,27 @@ import { openDb } from '../server/db.js';
 import { Ledger } from '../server/ledger.js';
 import { Compliance } from '../server/compliance.js';
 import { Payments } from '../server/payments.js';
+import { Swapper } from '../server/swap.js';
 import { Table } from '../server/table.js';
 import { config } from '../server/config.js';
-import { transferMessage, serializeTx, signMessage, newKeypair, keypairFromSecret, SYSTEM_PROGRAM } from '../server/solanaTx.js';
+import { transferMessage, serializeTx, signMessage, newKeypair, keypairFromSecret, SYSTEM_PROGRAM, ata } from '../server/solanaTx.js';
+import { fakeChain, SOL, USD, USDC_MINT } from './chain.js';
 
-const SOL = 1_000_000_000;
 const house = newKeypair();
+const funds = newKeypair();
 const player = newKeypair();
 const blockhash = bs58.encode(nacl.randomBytes(32));
-const sig = () => bs58.encode(nacl.randomBytes(64));
-
-function fakeChain() {
-  const chain = { txs: new Map(), statuses: new Map(), sent: [], height: 1000, houseBalance: 50 * SOL, addrSigs: [] };
-  chain.rpc = async (method, params) => {
-    switch (method) {
-      case 'getLatestBlockhash': return { value: { blockhash, lastValidBlockHeight: chain.height + 150 } };
-      case 'getTransaction': return chain.txs.get(params[0]) || null;
-      case 'getSignaturesForAddress': return chain.addrSigs;
-      case 'getBalance': return { value: chain.houseBalance };
-      case 'getBlockHeight': return chain.height;
-      case 'getSignatureStatuses': return { value: params[0].map((s) => chain.statuses.get(s) || null) };
-      case 'sendTransaction': chain.sent.push(params[0]); return 'ok';
-      default: throw new Error('unexpected ' + method);
-    }
-  };
-  chain.transfer = (source, lamports, destination = house.publicKey) => {
-    const s = sig();
-    chain.txs.set(s, { meta: { err: null, innerInstructions: [] }, transaction: { message: { instructions: [{ program: 'system', parsed: { type: 'transfer', info: { source, destination, lamports } } }] } } });
-    return s;
-  };
-  return chain;
-}
 
 function setup(over = {}) {
   const db = openDb(':memory:');
   const ledger = new Ledger(db);
-  const cfg = { ...config, currency: 'SOL', houseSecretKey: house.secretKey, solanaNetwork: 'devnet', withdrawAutoMax: 1, withdrawDailyMax: 10, ...over };
-  const compliance = new Compliance({ db, config: cfg });
-  const chain = fakeChain();
-  const payments = new Payments({ db, ledger, compliance, config: cfg, rpc: chain.rpc });
+  const cfg = { ...config, currency: 'USDC', houseSecretKey: house.secretKey, playerFundsSecretKey: funds.secretKey, usdcMint: USDC_MINT, solanaNetwork: 'devnet', swapMode: 'jupiter', houseReserve: 0.05, minDeposit: 1, minWithdraw: 2, withdrawAutoMax: 100, withdrawDailyMax: 500, settleMin: 1, ...over };
+  const compliance = new Compliance({ db, config: cfg, currency: 'USDC' });
+  const chain = fakeChain({ price: 200 });
+  const swapper = new Swapper({ config: cfg, fetchImpl: chain.jupiterFetch });
+  const payments = new Payments({ db, ledger, compliance, config: cfg, rpc: chain.rpc, swapper });
+  chain.fundSol(funds.publicKey, 1 * SOL); // fee money
+  chain.fundSol(house.publicKey, 1 * SOL);
   const id = Number(db.prepare('INSERT INTO users (name, wallet, created_at) VALUES (?, ?, ?)').run('p', player.publicKey, Date.now()).lastInsertRowid);
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   compliance.confirmAge(id);
@@ -71,49 +53,72 @@ test('transfer transaction is well formed and signs correctly', () => {
   assert.equal(Number(dv.getBigUint64(4, true)), 123456789);
 });
 
-test('deposit is credited exactly once, by report or by scan', async () => {
-  const { payments, chain, user, ledger } = setup();
-  const prep = await payments.prepareDeposit(user, 0.5);
-  assert.equal(prep.lamports, SOL / 2);
+test('SOL deposit: swept to player funds, swapped to USDC, credited once in dollars', async () => {
+  const { payments, chain, user, ledger, db } = setup();
+  chain.fundSol(player.publicKey, 5 * SOL);
+  const prep = await payments.prepareDeposit(user, 0.5, null, player.publicKey, 'SOL');
+  assert.equal(prep.approxUsd, 100);
   assert.equal(bs58.decode(prep.transaction)[0], 1);
-  const s = chain.transfer(player.publicKey, SOL / 2);
+  const addr = payments.depositAddress(user).address;
+  const s = chain.sendSol(player.publicKey, addr, SOL / 2);
   const r = await payments.confirmDeposit(user, s);
   assert.equal(r.status, 'credited');
+  // swept (address pays the 5000 fee), swapped at $200, credited what the swap returned
+  assert.equal(chain.sol.get(addr), 5000); // the fake chain charges no fees: what is left is the sweep's fee
+  assert.equal(chain.swaps.length, 1);
+  const credited = Math.floor(((SOL / 2 - 5000) / SOL) * 200 * USD);
+  assert.equal(ledger.balance(user.id, 'USDC'), credited);
+  assert.equal(chain.usdc.get(funds.publicKey), credited);
   await payments.confirmDeposit(user, s);
-  chain.addrSigs = [{ signature: s, err: null }];
-  await payments.scan();
-  assert.equal(ledger.balance(user.id, 'SOL'), SOL / 2);
+  await payments.scanDepositAddresses();
+  assert.equal(ledger.balance(user.id, 'USDC'), credited);
+  assert.equal(chain.swaps.length, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM deposits').get().n, 1);
 });
 
-test('scan credits hand-sent transfers and parks unknown senders', async () => {
-  const { payments, chain, user, ledger, db } = setup();
-  const a = chain.transfer(player.publicKey, 2 * SOL);
-  const b = chain.transfer(newKeypair().publicKey, SOL);
-  chain.addrSigs = [{ signature: b, err: null }, { signature: a, err: null }]; // newest first
-  assert.equal(await payments.scan(), 2);
-  assert.equal(ledger.balance(user.id, 'SOL'), 2 * SOL);
-  assert.equal(db.prepare("SELECT COUNT(*) n FROM deposits WHERE status = 'unmatched'").get().n, 1);
-  assert.equal(db.prepare("SELECT v FROM kv WHERE k = 'deposit_cursor'").get().v, b);
+test('USDC deposit: credited 1:1 and moved to player funds (funds wallet pays the fee)', async () => {
+  const { payments, chain, user, ledger } = setup();
+  const other = newKeypair().publicKey; // any wallet may send
+  chain.fundUsdc(other, 50 * USD);
+  const addr = payments.depositAddress(user).address;
+  chain.sendUsdc(other, addr, 20 * USD);
+  assert.equal(await payments.scanDepositAddresses(), 1);
+  assert.equal(ledger.balance(user.id, 'USDC'), 20 * USD);
+  assert.equal(chain.usdc.get(addr), 0);
+  assert.equal(chain.usdc.get(funds.publicKey), 20 * USD);
+  assert.equal(await payments.scanDepositAddresses(), 0);
+  assert.equal(ledger.balance(user.id, 'USDC'), 20 * USD);
 });
 
-test('withdrawal: sent once, confirmed; expired payout refunded once', async () => {
+test('an unclear swap is parked for the admin, never repeated', async () => {
   const { payments, chain, user, ledger, db } = setup();
-  ledger.credit(user.id, 'SOL', 3 * SOL, 'deposit');
-  const w = payments.requestWithdrawal(user, 0.4);
+  chain.fundSol(player.publicKey, 2 * SOL);
+  chain.sendSol(player.publicKey, payments.depositAddress(user).address, SOL);
+  chain.jupiterDown = true;
+  await payments.scanDepositAddresses();
+  await payments.scanDepositAddresses();
+  const d = db.prepare('SELECT * FROM deposits').get();
+  assert.equal(d.status, 'swap-check');
+  assert.equal(ledger.balance(user.id, 'USDC'), 0);
+  payments.resolveDeposit(d.id, 199.5);
+  assert.equal(ledger.balance(user.id, 'USDC'), 199.5 * USD);
+});
+
+test('USDC withdrawal: sent once to the player, confirmed; expired payout refunded once', async () => {
+  const { payments, chain, user, ledger, db } = setup();
+  chain.fundUsdc(funds.publicKey, 100 * USD);
+  ledger.credit(user.id, 'USDC', 60 * USD, 'deposit');
+  const w = payments.requestWithdrawal(user, 25);
   assert.equal(w.status, 'queued');
   await payments.processWithdrawals();
   assert.equal(chain.sent.length, 1);
-  assert.equal(ledger.balance(user.id, 'SOL'), 2.6 * SOL);
-  const row = db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(w.id);
-  assert.equal(row.status, 'sent');
-  // the signed transfer goes to the player's own wallet
-  const raw = Buffer.from(chain.sent[0], 'base64');
-  assert.deepEqual([...raw.subarray(65 + 4 + 32, 65 + 4 + 64)], [...bs58.decode(player.publicKey)]);
-  chain.statuses.set(row.signature, { err: null, confirmationStatus: 'finalized' });
+  assert.equal(chain.usdc.get(player.publicKey), 25 * USD);
+  assert.equal(ledger.balance(user.id, 'USDC'), 35 * USD);
   await payments.processWithdrawals();
   assert.equal(db.prepare('SELECT status FROM withdrawals WHERE id = ?').get(w.id).status, 'confirmed');
 
-  const w2 = payments.requestWithdrawal(user, 0.5);
+  chain.failSends = true;
+  const w2 = payments.requestWithdrawal(user, 10);
   await payments.processWithdrawals();
   await payments.processWithdrawals(); // not found yet, blockhash still valid: nothing happens
   assert.equal(db.prepare('SELECT status FROM withdrawals WHERE id = ?').get(w2.id).status, 'sent');
@@ -121,48 +126,71 @@ test('withdrawal: sent once, confirmed; expired payout refunded once', async () 
   await payments.processWithdrawals();
   await payments.processWithdrawals();
   assert.equal(db.prepare('SELECT status FROM withdrawals WHERE id = ?').get(w2.id).status, 'failed');
-  assert.equal(ledger.balance(user.id, 'SOL'), 2.6 * SOL);
-  assert.equal(chain.sent.length, 2);
+  assert.equal(ledger.balance(user.id, 'USDC'), 35 * USD);
+});
+
+test('SOL withdrawal: USDC swapped to SOL once, then sent; a lost send is retried, not re-swapped', async () => {
+  const { payments, chain, user, ledger, db } = setup();
+  chain.fundUsdc(funds.publicKey, 100 * USD);
+  ledger.credit(user.id, 'USDC', 60 * USD, 'deposit');
+  chain.failSends = true;
+  const w = payments.requestWithdrawal(user, 20, 'SOL');
+  await payments.processWithdrawals();
+  assert.equal(chain.swaps.length, 1);
+  chain.height += 400;
+  chain.failSends = false;
+  await payments.processWithdrawals(); // expired: back to queued with the SOL amount kept
+  await payments.processWithdrawals(); // sent again
+  assert.equal(chain.swaps.length, 1);
+  assert.equal(chain.sol.get(player.publicKey), 0.1 * SOL);
+  assert.equal(ledger.balance(user.id, 'USDC'), 40 * USD);
+  await payments.processWithdrawals();
+  assert.equal(db.prepare('SELECT status FROM withdrawals WHERE id = ?').get(w.id).status, 'confirmed');
 });
 
 test('large withdrawals wait for review; reject refunds; caps hold', async () => {
   const { payments, chain, user, ledger } = setup();
-  ledger.credit(user.id, 'SOL', 20 * SOL, 'deposit');
-  const w = payments.requestWithdrawal(user, 5);
+  chain.fundUsdc(funds.publicKey, 1000 * USD);
+  ledger.credit(user.id, 'USDC', 1000 * USD, 'deposit');
+  const w = payments.requestWithdrawal(user, 150);
   assert.equal(w.status, 'review');
   await payments.processWithdrawals();
   assert.equal(chain.sent.length, 0);
   payments.reject(w.id, 'test');
-  assert.equal(ledger.balance(user.id, 'SOL'), 20 * SOL);
-  const w2 = payments.requestWithdrawal(user, 6);
+  assert.equal(ledger.balance(user.id, 'USDC'), 1000 * USD);
+  const w2 = payments.requestWithdrawal(user, 400);
   payments.approve(w2.id);
   await payments.processWithdrawals();
   assert.equal(chain.sent.length, 1);
-  assert.throws(() => payments.requestWithdrawal(user, 5), /Daily withdrawal limit/);
-  assert.throws(() => payments.requestWithdrawal(user, 100), /Daily withdrawal limit|Not enough/);
+  assert.throws(() => payments.requestWithdrawal(user, 150), /Daily withdrawal limit/);
+  assert.throws(() => payments.requestWithdrawal(user, 1), /Minimum withdrawal/);
 });
 
 test('player limits, breaks and age check guard real-money stakes', () => {
   const { db, ledger, compliance, user, cfg } = setup({ limitIncreaseDelayHours: 24 });
-  ledger.credit(user.id, 'SOL', 10 * SOL, 'deposit');
-  const table = new Table({ db, ledger, config: { ...cfg, autoDeal: false, bettingSeconds: 999, minBet: 0.01, maxBet: 5 }, guard: (u, x) => compliance.checkStake(u, x) });
+  ledger.credit(user.id, 'USDC', 100 * USD, 'deposit');
+  const table = new Table({ db, ledger, config: { ...cfg, autoDeal: false, bettingSeconds: 999, minBet: 0.5, maxBet: 25 }, guard: (u, x) => compliance.checkStake(u, x) });
   table.sit(user, 0);
-  compliance.setLimits(user.id, { loss_day: SOL });
-  table.setBet(user.id, SOL);
-  assert.throws(() => table.setBet(user.id, 2 * SOL), /loss limit/);
+  compliance.setLimits(user.id, { loss_day: 10 * USD });
+  table.setBet(user.id, 10 * USD);
+  assert.throws(() => table.setBet(user.id, 20 * USD), /loss limit/);
   // raising the limit only applies after the delay
-  const l = compliance.setLimits(user.id, { loss_day: 3 * SOL });
-  assert.equal(l.loss_day, SOL);
-  assert.equal(l.pending.loss_day, 3 * SOL);
+  const l = compliance.setLimits(user.id, { loss_day: 30 * USD });
+  assert.equal(l.loss_day, 10 * USD);
+  assert.equal(l.pending.loss_day, 30 * USD);
   assert.throws(() => compliance.checkDeposit(user.id, 1, null) || compliance.checkStake(user.id, 1), /loss limit/);
   compliance.exclude(user.id, 24 * 3_600_000);
   assert.throws(() => compliance.canPlay(user.id), /break/);
-  assert.throws(() => compliance.checkDeposit(user.id, SOL), /break/);
+  assert.throws(() => compliance.checkDeposit(user.id, USD), /break/);
 });
 
 test('deposit limits and mainnet guard', async () => {
   const { compliance, payments, user } = setup();
-  compliance.setLimits(user.id, { deposit_day: SOL });
-  await assert.rejects(payments.prepareDeposit(user, 2), /deposit limit/);
+  compliance.setLimits(user.id, { deposit_day: 50 * USD });
+  await assert.rejects(payments.prepareDeposit(user, 60, null, player.publicKey, 'USDC'), /deposit limit/);
+  await assert.rejects(payments.prepareDeposit(user, 1, null, player.publicKey, 'SOL'), /deposit limit/); // $200 of SOL
+  await assert.rejects(payments.prepareDeposit(user, 0.001, null, player.publicKey, 'SOL'), /Minimum deposit/);
+  assert.ok(await payments.prepareDeposit(user, 20, null, player.publicKey, 'USDC'));
   assert.throws(() => setup({ solanaNetwork: 'mainnet-beta' }), /ALLOW_MAINNET/);
+  assert.throws(() => setup({ solanaNetwork: 'mainnet-beta', allowMainnet: true, swapMode: 'simulate' }), /really be swapped/);
 });

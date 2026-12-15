@@ -10,6 +10,8 @@ import { Compliance } from '../server/compliance.js';
 import { Payments } from '../server/payments.js';
 import { config } from '../server/config.js';
 import { newKeypair } from '../server/solanaTx.js';
+import { Swapper } from '../server/swap.js';
+import { fakeChain, SOL, USD, USDC_MINT } from './chain.js';
 
 const MINT = 'So11111111111111111111111111111111111111112';
 const tiers = [
@@ -24,7 +26,7 @@ function setup(over = {}, balances = {}) {
   const ledger = new Ledger(db);
   const cfg = { ...config, tokenMint: MINT, gateEnabled: true, minHoldPct: 0.1, holderTiers: tiers, vipSeats: [3], vipMinTier: 'Gold', ...over };
   const auth = new Auth(db, ledger);
-  const players = new Players({ db, ledger, config: cfg, real: cfg.currency === 'SOL', tokenBalance: async (w) => balances[w] ?? 0, tokenSupply: async () => SUPPLY });
+  const players = new Players({ db, ledger, config: cfg, real: cfg.currency === 'USDC', tokenBalance: async (w) => balances[w] ?? 0, tokenSupply: async () => SUPPLY });
   return { db, ledger, cfg, auth, players };
 }
 
@@ -68,40 +70,20 @@ test('guests cannot play; wallet users are checked for the token and get a tier'
 
 function solSetup(balances) {
   const house = newKeypair();
-  const env = setup({ currency: 'SOL', houseSecretKey: house.secretKey, solanaNetwork: 'devnet' }, balances);
-  const compliance = new Compliance({ db: env.db, config: env.cfg });
-  const txs = new Map();
-  const bySig = new Map(); // address -> signatures, newest first
-  const chainBal = new Map();
-  const sent = [];
-  const rpc = async (m, p) => {
-    if (m === 'getLatestBlockhash') return { value: { blockhash: bs58.encode(nacl.randomBytes(32)), lastValidBlockHeight: 1000 } };
-    if (m === 'getTransaction') return txs.get(p[0]) || null;
-    if (m === 'getSignaturesForAddress') {
-      const all = bySig.get(p[0]) || [];
-      const stop = p[1].until ? all.indexOf(p[1].until) : -1;
-      return (stop === -1 ? all : all.slice(0, stop)).map((signature) => ({ signature, err: null }));
-    }
-    if (m === 'getBalance') return { value: chainBal.get(p[0]) || 0 };
-    if (m === 'sendTransaction') { sent.push(p[0]); return 'ok'; }
-    throw new Error('unexpected ' + m);
-  };
-  const payments = new Payments({ db: env.db, ledger: env.ledger, compliance, config: env.cfg, rpc });
+  const funds = newKeypair();
+  const env = setup({ currency: 'USDC', houseSecretKey: house.secretKey, playerFundsSecretKey: funds.secretKey, usdcMint: USDC_MINT, solanaNetwork: 'devnet', swapMode: 'simulate', minWithdraw: 2 }, balances);
+  const compliance = new Compliance({ db: env.db, config: env.cfg, currency: 'USDC' });
+  const chain = fakeChain({ price: 200 });
+  const swapper = new Swapper({ config: env.cfg, fetchImpl: chain.jupiterFetch });
+  const payments = new Payments({ db: env.db, ledger: env.ledger, compliance, config: env.cfg, rpc: chain.rpc, swapper });
   payments.onFundingVerified = (id) => env.players.cache.delete(id);
-  // A signed transfer, as getTransaction(jsonParsed) returns it.
-  const send = (source, lamports, destination = house.publicKey) => {
-    const s = bs58.encode(nacl.randomBytes(64));
-    txs.set(s, { meta: { err: null, innerInstructions: [] }, transaction: { message: { instructions: [{ program: 'system', parsed: { type: 'transfer', info: { source, destination, lamports } } }] } } });
-    bySig.set(destination, [s, ...(bySig.get(destination) || [])]);
-    chainBal.set(destination, (chainBal.get(destination) || 0) + lamports);
-    return s;
-  };
-  return { ...env, compliance, payments, send, house, sent };
+  const send = (source, lamports, destination) => (chain.fundSol(source, lamports), chain.sendSol(source, destination, lamports));
+  return { ...env, compliance, payments, send, house, funds, chain };
 }
 
 test('account: a deposit to its personal address from any wallet links that wallet, then gets swept', async () => {
   const w = newKeypair().publicKey;
-  const { db, ledger, auth, players, payments, compliance, send, house, sent } = solSetup({ [w]: 5000 });
+  const { db, ledger, auth, players, payments, compliance, send, house, funds, chain } = solSetup({ [w]: 5000 });
   let acct = auth.register('dep_tester', 'password').user;
   compliance.confirmAge(acct.id);
   assert.match((await players.holder(acct)).reason, /Deposit from the wallet that holds the token to unlock betting/);
@@ -110,8 +92,8 @@ test('account: a deposit to its personal address from any wallet links that wall
   assert.notEqual(address, house.publicKey);
   send(w, 2e8, address); // sent by hand, e.g. after scanning the QR code
   assert.equal(await payments.scanDepositAddresses(), 1);
-  assert.equal(ledger.balance(acct.id, 'SOL'), 2e8);
-  assert.equal(sent.length, 1); // swept to the house wallet
+  assert.equal(ledger.balance(acct.id, 'USDC'), 40 * USD - 1000); // 0.2 SOL at $200, less the sweep fee (simulated swap on devnet)
+  assert.equal(chain.sol.get(funds.publicKey), 2e8 - 5000); // swept to the player-funds wallet
   acct = players.get(acct.id);
   assert.equal(acct.funding_wallet, w);
   const h = await players.holder(acct);
@@ -119,18 +101,18 @@ test('account: a deposit to its personal address from any wallet links that wall
   assert.equal(h.tier, 'Gold');
   assert.equal(players.payoutWallet(acct), w);
   // The sweep arriving at the house is not a new deposit.
-  const sweepSig = send(address, 2e8 - 5000);
+  const sweepSig = chain.history.get(funds.publicKey)[0];
   assert.equal((await payments._processSignature(sweepSig)).status, 'ignored');
   // Running the scan again credits nothing twice.
   assert.equal(await payments.scanDepositAddresses(), 0);
-  assert.equal(ledger.balance(acct.id, 'SOL'), 2e8);
+  assert.equal(ledger.balance(acct.id, 'USDC'), 40 * USD - 1000);
   // A second deposit from another wallet is still theirs, but the linked wallet stays.
   const other = newKeypair().publicKey;
   send(other, 1e8, address);
   await payments.scanDepositAddresses();
-  assert.equal(ledger.balance(acct.id, 'SOL'), 3e8);
+  assert.equal(ledger.balance(acct.id, 'USDC'), 60 * USD - 2000);
   assert.equal(players.get(acct.id).funding_wallet, w);
-  const wd = payments.requestWithdrawal(players.get(acct.id), 0.05);
+  const wd = payments.requestWithdrawal(players.get(acct.id), 5);
   assert.equal(db.prepare('SELECT wallet FROM withdrawals WHERE id = ?').get(wd.id).wallet, w);
 });
 
@@ -141,9 +123,9 @@ test("account: Phantom deposits go to the account's own address; a wallet alread
   const acct = auth.register('second', 'password').user;
   compliance.confirmAge(acct.id);
   const prep = await payments.prepareDeposit(acct, 0.1, null, taken);
-  assert.equal(prep.house, payments.depositAddress(acct).address);
+  assert.equal(prep.address, payments.depositAddress(acct).address);
   await assert.rejects(payments.prepareDeposit(acct, 0.1, null, ''), /Phantom/);
-  send(taken, 1e8, prep.house);
+  send(taken, 1e8, prep.address);
   await payments.scanDepositAddresses();
   assert.equal(players.get(acct.id).funding_wallet, null); // credited, but a sign-in wallet is never linked to an account
   assert.equal(db.prepare('SELECT status FROM deposits').get().status, 'credited');
@@ -271,43 +253,37 @@ test('a free bet pays only its winnings; a push returns it as free-bet money; it
   assert.equal(ledger.balance(u.id, 'PLAY'), real0 + 500);
 });
 
-test('two wallets: deposits land in player funds, and the house result is settled with the bankroll wallet', async () => {
-  const bank = newKeypair();
-  const funds = newKeypair();
+test('two wallets: deposits land in player funds, and the house result is settled with the bankroll wallet in USDC', async () => {
   const p1 = newKeypair().publicKey;
-  const env = setup({ currency: 'SOL', houseSecretKey: bank.secretKey, playerFundsSecretKey: funds.secretKey, solanaNetwork: 'devnet', houseReserve: 0.01, settleMin: 0.01 }, {});
-  const { db, ledger } = env;
-  const compliance = new Compliance({ db, config: env.cfg });
-  const bal = new Map([[bank.publicKey, 5e9], [funds.publicKey, 0]]);
-  const sent = [];
+  const env = solSetup({});
+  const { db, ledger, payments, chain, house, funds } = env;
   let t = 1e12;
-  const rpc = async (m, p) => {
-    if (m === 'getBalance') return { value: bal.get(p[0]) || 0 };
-    if (m === 'getLatestBlockhash') return { value: { blockhash: bs58.encode(nacl.randomBytes(32)), lastValidBlockHeight: 1 } };
-    if (m === 'sendTransaction') { sent.push(p[0]); return 'ok'; }
-    if (m === 'getTransaction') return { meta: { err: null, innerInstructions: [] }, transaction: { message: { instructions: [{ program: 'system', parsed: { type: 'transfer', info: { source: p1, destination: funds.publicKey, lamports: 1e9 } } }] } } };
-    throw new Error('unexpected ' + m);
-  };
-  const payments = new Payments({ db, ledger, compliance, config: env.cfg, rpc, now: () => t });
+  payments.now = () => t;
+  chain.fundSol(funds.publicKey, SOL);
+  chain.fundSol(house.publicKey, SOL);
+  chain.fundUsdc(house.publicKey, 500 * USD);
   assert.equal(payments.split, true);
-  assert.equal(payments.info().house, funds.publicKey); // players pay the player-funds wallet
   const id = Number(db.prepare('INSERT INTO users (name, wallet, created_at) VALUES (?, ?, ?)').run('p', p1, Date.now()).lastInsertRowid);
-  const r = await payments._processSignature(bs58.encode(nacl.randomBytes(64)));
-  assert.equal(r.status, 'credited');
-  bal.set(funds.publicKey, 1e9 + 1e7);
-  assert.equal(await payments.settle(), null); // funds hold exactly what is owed (+ reserve): nothing to move
-  // The player loses 0.4 SOL at the table: the player-funds wallet now holds house money.
-  ledger.debit(id, 'SOL', 4e8, 'bet');
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  chain.fundUsdc(p1, 100 * USD);
+  chain.sendUsdc(p1, payments.depositAddress(user).address, 100 * USD);
+  await payments.scanDepositAddresses();
+  assert.equal(ledger.balance(id, 'USDC'), 100 * USD);
+  assert.equal(chain.usdc.get(funds.publicKey), 100 * USD);
+  assert.equal(await payments.settle(), null); // funds hold exactly what is owed: nothing to move
+  // The player loses $40 at the table: the player-funds wallet now holds house money.
+  ledger.debit(id, 'USDC', 40 * USD, 'bet');
   const s1 = await payments.settle();
   assert.equal(s1.direction, 'to-bankroll');
-  assert.equal(s1.lamports, 4e8 - 10_000); // what it holds above owed + reserve, minus the fee
-  // Later the player wins 1 SOL: the bankroll tops the player-funds wallet up.
-  bal.set(funds.publicKey, 1e9 + 1e7 - s1.lamports - 10_000);
-  ledger.credit(id, 'SOL', 1e9, 'payout');
+  assert.equal(s1.amount, 40 * USD);
+  assert.equal(chain.usdc.get(house.publicKey), 540 * USD);
+  // Later the player wins $100: the bankroll tops the player-funds wallet up.
+  ledger.credit(id, 'USDC', 100 * USD, 'payout');
   assert.equal(await payments.settle(), null); // waits 90 s for the last settlement to land
   t += 120_000;
   const s2 = await payments.settle();
   assert.equal(s2.direction, 'to-player-funds');
-  assert.equal(s2.lamports, 1.6e9 + 1e7 - (1e9 + 1e7 - s1.lamports - 10_000));
+  assert.equal(s2.amount, 100 * USD);
+  assert.equal(chain.usdc.get(funds.publicKey), 160 * USD);
   assert.equal(payments.settlements().length, 2);
 });
