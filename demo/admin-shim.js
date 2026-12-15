@@ -38,6 +38,13 @@
     return { min: Math.min(0.01 * SOL, max), max, exposureCap: Math.floor((effective * settings.exposurePct) / 100), bankroll, effective };
   }
 
+  const drops = {
+    settings: { enabled: true, amountUsd: 5, everyMinutes: 30, dailyBudgetUsd: 50, minTier: '' },
+    tiers: ['Holder', 'Silver', 'Gold', 'Diamond'], currency: 'SOL', droppedToday: 0, budgetMinor: 0, outstanding: 0,
+    eligibleNow: ['solwhale', 'mika', 'degen_42'], nextAt: Date.now() + 17 * 60000,
+    recent: [{ at: Date.now() - 41 * 60000, name: 'mika', amount: 25e6 }, { at: Date.now() - 95 * 60000, name: 'solwhale', amount: 25e6 }],
+  };
+  drops.droppedToday = drops.outstanding = 50e6;
   const ok = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   const realFetch = window.fetch.bind(window);
   window.fetch = async (url, opts = {}) => {
@@ -50,6 +57,19 @@
     if (u.endsWith('/api/admin/bankroll')) {
       if (opts.method === 'POST') for (const k of Object.keys(settings)) if (k in body && Number.isFinite(+body[k])) settings[k] = +body[k];
       return ok({ settings, houseBalance, owed: owed(), inflowPerHour: inflow(), solUsd: price, priceLive: true, limits: limits(), error: null, sweeps, sweeper: 'CreatorWa11etDemo111111111111111111111111111' });
+    }
+    if (u.includes('/api/admin/drops')) {
+      if (u.endsWith('/now')) {
+        const pick = ['solwhale', 'mika', 'degen_42'][Math.floor(Math.random() * 3)];
+        const amt = Math.round((drops.settings.amountUsd / price) * 1e9);
+        drops.recent.unshift({ at: Date.now(), name: pick, amount: amt });
+        drops.droppedToday += amt;
+        drops.outstanding += amt;
+        return ok({ result: { name: pick, amount: amt }, ...drops });
+      }
+      if (opts.method === 'POST') Object.assign(drops.settings, body);
+      drops.budgetMinor = Math.round((drops.settings.dailyBudgetUsd / price) * 1e9);
+      return ok(drops);
     }
     const m = u.match(/withdrawals\/(\d+)\/(approve|reject)$/);
     if (m) {
