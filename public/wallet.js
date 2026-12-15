@@ -88,23 +88,20 @@
               : 'Your first deposit must come from the wallet that holds the token. That wallet gets linked to your account for good, and once we see it holds enough you can play. Use your own wallet, not an exchange.'}</p>
           </div>`
         : '';
-      const step = asset === 'SOL' ? 0.01 : 1;
       const quick = asset === 'SOL' ? [0.1, 0.25, 0.5, 1] : [10, 25, 50, 100];
       body.innerHTML = `${breakNote}${verify}
-        <div class="seg" id="depAsset"><button data-a="SOL" class="${asset === 'SOL' ? 'on' : ''}">Deposit SOL</button><button data-a="USDC" class="${asset === 'USDC' ? 'on' : ''}">Deposit USDC</button></div>
-        <div class="swapnote ${asset === 'SOL' ? '' : 'usdc'}">${asset === 'SOL'
-          ? `<b>SOL is swapped to USDC.</b> When your SOL arrives we swap it to USDC at the market rate${data.swapMode === 'jupiter' ? ' (Jupiter)' : ''} and credit the dollars to your balance${data.solUsd ? `. 1 SOL ≈ ${usd(data.solUsd * UNIT)} right now` : ''}. Bets and winnings are in dollars, so your balance doesn't move with the SOL price.`
-          : '<b>USDC is credited 1:1.</b> Send USDC on Solana. Your balance, bets and winnings are in dollars.'}</div>
-        <label class="lbl">Your deposit address</label>
+        <label class="lbl">Your deposit address · SOL or USDC</label>
         <div class="dep-addr">
           <div id="depQr" class="qr"></div>
           <div class="addr-box"><code id="depAddr">${esc(data.depositAddress || 'not set up')}</code>
             <button class="ctl" id="copyAddr">Copy address</button>
-            <p class="note">Send only ${asset === 'SOL' ? 'SOL' : 'USDC'} on ${net}${data.network === 'mainnet-beta' ? '' : ' (test money)'}. Minimum $${data.minDeposit}${asset === 'SOL' ? ' worth' : ''}. It shows up within a minute or two.</p>
+            <p class="note">Send SOL or USDC on ${net}${data.network === 'mainnet-beta' ? '' : ' (test money)'} to this address. Minimum $${data.minDeposit}. It shows up within a minute or two.</p>
           </div>
         </div>
+        <div class="swapnote"><b>SOL is swapped to USDC.</b> Your balance is in dollars. USDC is credited 1:1; SOL is swapped to USDC at the market rate${data.swapMode === 'jupiter' ? ' (Jupiter)' : ''} the moment it arrives${data.solUsd ? ` (1 SOL ≈ ${usd(data.solUsd * UNIT)} right now${data.solLive === false ? ', sample price' : ''})` : ''}, so your balance doesn't move with the SOL price.</div>
         <div class="or">or send it straight from Phantom</div>
-        <div class="amt"><input id="depAmt" type="number" min="0" step="${step}" value="${quick[1]}"><span>${asset}</span></div>
+        <div class="amt"><input id="depAmt" type="number" min="0" step="${asset === 'SOL' ? 0.01 : 1}" value="${quick[1]}">
+          <select id="depAsset"><option value="SOL" ${asset === 'SOL' ? 'selected' : ''}>SOL</option><option value="USDC" ${asset === 'USDC' ? 'selected' : ''}>USDC</option></select></div>
         <div class="quick">${quick.map((v) => `<button data-v="${v}">${v}</button>`).join('')}</div>
         ${asset === 'SOL' && data.solUsd ? '<p class="note" id="depUsd"></p>' : ''}
         <button class="btn gold" id="depBtn" ${breakOn ? 'disabled' : ''}>Deposit ${asset} with Phantom</button>
@@ -113,7 +110,7 @@
       body.querySelectorAll('.quick button').forEach((b) => (b.onclick = () => (($('depAmt').value = b.dataset.v), showUsd())));
       $('depAmt').oninput = showUsd;
       showUsd();
-      body.querySelectorAll('#depAsset button').forEach((b) => (b.onclick = () => { asset = b.dataset.a; render(); }));
+      $('depAsset').onchange = (e) => { asset = e.target.value; render(); };
       $('depBtn').onclick = deposit;
       if ($('simDep')) $('simDep').onclick = async () => {
         const r = await api('/api/demo/deposit', { asset });
@@ -240,7 +237,6 @@
     if (t) { tab = t; render(); }
   });
   $('realityOk').onclick = () => $('reality').classList.add('hidden');
-  $('realityLimits').onclick = () => { $('reality').classList.add('hidden'); open('limits'); };
 
   window.BJWallet = { update, open, reality, refresh: () => !$('cashier').classList.contains('hidden') && refresh() };
 })();

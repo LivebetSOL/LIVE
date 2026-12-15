@@ -71,7 +71,6 @@ export const config = {
   swapMode: env.SWAP_MODE || '',
   jupiterApiKey: env.JUPITER_API_KEY || '', // optional (keyless works at a low rate); free keys at developers.jup.ag
   swapSlippageBps: num(env.SWAP_SLIPPAGE_BPS, 100),
-  solUsdFallback: num(env.SOL_USD_FALLBACK, 150), // only if no price source answers
   depositCommitment: env.DEPOSIT_COMMITMENT || 'finalized',
   depositScanSeconds: num(env.DEPOSIT_SCAN_SECONDS, 15),
   minDeposit: num(env.MIN_DEPOSIT, 1), // $ (SOL deposits: their value)

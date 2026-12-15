@@ -29,7 +29,11 @@ export class Swapper {
     return h;
   }
 
-  /** USD per SOL. Jupiter quote on mainnet, CoinGecko otherwise, then the configured fallback. Cached 60 s. */
+  /**
+   * USD per SOL, always from a live feed: Jupiter's quote on mainnet, CoinGecko otherwise. Cached 60 s;
+   * if the feed is down, a price up to 10 minutes old is still used. Never a made-up number: with no
+   * price, SOL deposits wait and are credited once the feed answers again.
+   */
   async solUsd() {
     if (this.cached && this.now() - this.cached.at < 60_000) return this.cached.usd;
     let usd = null;
@@ -41,12 +45,15 @@ export class Swapper {
         usd = Number((await (await this.fetch(COINGECKO)).json()).solana.usd);
       }
     } catch {}
-    if (!(usd > 0)) usd = this.cached?.usd || this.cfg.solUsdFallback;
-    else this.cached = { at: this.now(), usd };
-    return usd;
+    if (usd > 0) {
+      this.cached = { at: this.now(), usd };
+      return usd;
+    }
+    if (this.cached && this.now() - this.cached.at < 600_000) return this.cached.usd;
+    throw new Error('No live SOL price right now. Try again in a minute.');
   }
 
-  /** Price-only conversions, for showing values and minimums. */
+  /** Price-only conversions, for showing values and minimums (and the simulated swap on devnet). */
   async usdcForLamports(lamports) {
     return Math.floor((lamports / 1e9) * (await this.solUsd()) * 1e6);
   }

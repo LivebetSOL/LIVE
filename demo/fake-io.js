@@ -6,7 +6,24 @@ import { InsufficientFunds } from '../server/ledger.js';
 import { CURRENCIES, toMinor } from '../server/currencies.js';
 import { handValue, rankOf, cardValue } from '../server/engine.js';
 
-const SOL_USD = 200; // sample SOL price for the preview
+// SOL price: fetched live when the page opens (CoinGecko, then Jupiter); $55 if the browser blocks both.
+let SOL_USD = 55;
+let SOL_LIVE = false;
+(async () => {
+  const get = async (url, pick) => {
+    const ctl = new AbortController();
+    setTimeout(() => ctl.abort(), 4000);
+    const v = Number(pick(await (await fetch(url, { signal: ctl.signal })).json()));
+    if (!(v > 0)) throw new Error('no price');
+    return v;
+  };
+  for (const [url, pick] of [
+    ['https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd', (j) => j.solana.usd],
+    ['https://lite-api.jup.ag/price/v3?ids=So11111111111111111111111111111111111111112', (j) => j.So11111111111111111111111111111111111111112.usdPrice],
+  ]) {
+    try { SOL_USD = await get(url, pick); SOL_LIVE = true; return; } catch {}
+  }
+})();
 const cfg = {
   // Balances in dollars (USDC), as on a real table. Max bet $5 = 2.5% of a $200 bankroll.
   brandName: 'LIVEBET', tableName: 'Table One · preview', currency: 'USDC',
@@ -126,7 +143,7 @@ const holderOf = (u) =>
 function walletOf(u) {
   u.deposit_address ||= fakeAddress();
   return {
-    network: 'devnet', currency: 'USDC', swapMode: 'jupiter', solUsd: SOL_USD, minDeposit: 1, minWithdraw: 2, withdrawAutoMax: 100, withdrawDailyMax: 1000, house: null,
+    network: 'devnet', currency: 'USDC', swapMode: 'jupiter', solUsd: SOL_USD, solLive: SOL_LIVE, minDeposit: 1, minWithdraw: 2, withdrawAutoMax: 100, withdrawDailyMax: 1000, house: null,
     depositAddress: u.deposit_address, wallet: u.funding_wallet || null, kind: 'account', fundingVerified: !!u.funding_wallet, payoutWallet: u.funding_wallet || null,
     balance: ledger.balance(u.id, 'USDC'),
     limits: { ageConfirmed: true, excludedUntil: 0, pending: null, usage: { day: { deposited: 0, lost: 0 } }, deposit_day: null, deposit_week: null, deposit_month: null, loss_day: null, loss_week: null, loss_month: null },
