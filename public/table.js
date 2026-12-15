@@ -85,6 +85,7 @@
   socket.on('actions', (a) => {
     if (a.length && !actions.length) sfx.turn();
     actions = a;
+    acted = false;
     renderDecision();
   });
 
@@ -284,20 +285,90 @@
   $('leaveBtn').onclick = () => socket.emit('leave', {}, (r) => !r.ok && toast(r.error));
 
   // ---------- decisions ----------
+  // Before your turn the bar buttons work as pre-decisions: tap one to queue it, tap again to clear.
+  // It is sent the moment your turn starts. It clears when your hand changes, so it never acts on a
+  // hand you haven't seen. If your turn starts with nothing queued, big buttons appear mid-screen.
+  let pre = null; // { act, key }
+  let acted = false; // an action is on its way; ignore the old action list until the server answers
+  const CARD_VAL = (c) => { const r = c.slice(0, -1); return r === 'A' ? 11 : ['K', 'Q', 'J'].includes(r) ? 10 : Number(r); };
+
+  function myOpenHand() {
+    const seat = state && state.seats[mySeatIdx()];
+    if (!seat || !['DEALING', 'PLAYING'].includes(state.phase)) return null;
+    const hi = seat.hands.findIndex((h) => !h.done && !h.blackjack && h.value.total < 21);
+    if (hi === -1) return null;
+    const hand = seat.hands[hi];
+    if (hand.cards.length < 2) return null;
+    return { seat, hand, hi, key: state.roundId + ':' + hi + ':' + hand.cards.join(',') };
+  }
+
+  function preOptions(o) {
+    const acts = ['hit', 'stand'];
+    const bal = me ? me.balance : 0;
+    const firstA = o.hand.fromSplit && o.hand.cards[0].startsWith('A');
+    if (o.hand.cards.length === 2 && !o.hand.doubled && !firstA && bal >= o.hand.bet) acts.push('double');
+    if (o.hand.cards.length === 2 && o.seat.hands.length === 1 && CARD_VAL(o.hand.cards[0]) === CARD_VAL(o.hand.cards[1]) && bal >= o.hand.bet) acts.push('split');
+    return acts;
+  }
+
+  function sendAction(act) {
+    sfx.click();
+    pre = null;
+    acted = true;
+    document.querySelectorAll('.dec').forEach((x) => (x.disabled = true));
+    $('bigDecision').classList.add('hidden');
+    socket.emit('action', { act }, (r) => {
+      if (!r.ok) { toast(r.error); acted = false; renderDecision(); }
+    });
+  }
+
   document.querySelectorAll('#decision .dec').forEach((b) => {
     b.onclick = () => {
+      const act = b.dataset.act;
+      if (actions.length && !acted) return sendAction(act);
+      const o = myOpenHand();
+      if (!o) return;
       sfx.click();
-      document.querySelectorAll('#decision .dec').forEach((x) => (x.disabled = true));
-      socket.emit('action', { act: b.dataset.act }, (r) => !r.ok && toast(r.error));
+      pre = pre && pre.act === act ? null : { act, key: o.key };
+      renderDecision();
     };
   });
+  document.querySelectorAll('#bigDecision .dec').forEach((b) => (b.onclick = () => sendAction(b.dataset.act)));
 
   function renderDecision() {
-    // The four buttons always stay in the bar; they light up when it is your turn.
-    $('decision').classList.toggle('active', actions.length > 0);
+    const myTurn = actions.length > 0 && !acted;
+    const o = myTurn ? null : myOpenHand();
+    if (pre && (!o || o.key !== pre.key) && !myTurn) pre = null;
+
+    if (myTurn && pre) {
+      const act = pre.act;
+      pre = null;
+      if (actions.includes(act)) return sendAction(act);
+      toast(`${act[0].toUpperCase() + act.slice(1)} isn't possible now. Pick again.`);
+    }
+
+    const preMode = !myTurn && !!o;
+    const allowed = myTurn ? actions : preMode ? preOptions(o) : [];
+    $('decision').classList.toggle('active', myTurn);
+    $('decision').classList.toggle('pre', preMode);
     document.querySelectorAll('#decision .dec').forEach((b) => {
-      b.disabled = !actions.includes(b.dataset.act);
+      b.disabled = !allowed.includes(b.dataset.act);
+      b.classList.toggle('chosen', !!pre && pre.act === b.dataset.act);
     });
+    $('preHint').textContent = preMode ? (pre ? `${pre.act[0].toUpperCase() + pre.act.slice(1)} is queued for your turn` : 'Pre-select your move') : '';
+
+    const big = $('bigDecision');
+    const wasHidden = big.classList.contains('hidden');
+    big.classList.toggle('hidden', !myTurn);
+    if (myTurn) {
+      const o2 = (() => { const seat = state.seats[mySeatIdx()]; return seat && state.turn ? seat.hands[state.turn.hand] : null; })();
+      $('bigHand').textContent = o2 ? `Your hand: ${handLabel(o2.value)}` : 'Your turn';
+      big.querySelectorAll('.dec').forEach((b) => {
+        b.disabled = !actions.includes(b.dataset.act);
+        b.classList.toggle('gone', !actions.includes(b.dataset.act));
+      });
+      if (wasHidden) big.classList.remove('pop'), void big.offsetWidth, big.classList.add('pop');
+    }
   }
 
   // ---------- render ----------
@@ -562,6 +633,8 @@
       ring.style.strokeDashoffset = C * (1 - frac);
       ring.classList.toggle('low', left < 5);
       $('ringText').textContent = Math.ceil(left);
+      $('bigTimer').textContent = Math.ceil(left);
+      $('bigTimer').style.setProperty('--p', frac);
       const sec = Math.ceil(left);
       const mineNow = (state.timer.kind === 'decision' && actions.length) || (state.timer.kind === 'betting' && mySeatIdx() !== -1);
       if (mineNow && sec <= 5 && sec > 0 && sec !== lastTick) sfx.tick();
