@@ -205,4 +205,8 @@ class Bot {
   }
 }
 const bots = [new Bot('solwhale', 1, [25, 50, 100]), new Bot('mika', 4, [5, 10, 25]), new Bot('degen_42', 6, [1, 5, 5, 10])];
-setTimeout(() => bots[1].say('gm table'), 2500);
+// A little backlog so the chat is not empty when the preview opens (demo only).
+const watchers = ['NeonNova', 'CryptoKai', 'ByteBaddie'].map((n) => newUser(n));
+[[watchers[0], 'gm gm, who is dealing tonight?'], [bots[0].user, 'table is hot today 🔥'], [watchers[1], 'LFG'], [bots[2].user, 'one more round then sleep'],
+ [watchers[2], 'that 21 last hand was clean'], [bots[1].user, 'gm table']].forEach(([u, t]) => { try { broadcast('chat', chat.post(u, t)); } catch {} });
+setInterval(() => { const u = watchers[Math.floor(Math.random() * watchers.length)]; try { broadcast('chat', chat.post(u, LINES[Math.floor(Math.random() * LINES.length)])); } catch {} }, 25000);

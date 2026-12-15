@@ -4,28 +4,38 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Live Blackjack</title>
-  <meta name="claude:search" content="A live-dealer blackjack table preview with seven seats, a chip tray, betting and decision timers, Hit, Stand, Double and Split buttons, table chat and a dealer console. The game runs in the browser with free chips and a few bot players. Dark teal felt with gold trim, similar to online live casino blackjack." />
+  <meta name="claude:search" content="A live-dealer blackjack table preview with seven seats, a chip tray, betting and decision timers, Hit, Stand, Double and Split buttons, table chat and a dealer console. The game runs in the browser with free chips and a few bot players. Neon navy studio with cyan and magenta lights, similar to online live casino blackjack." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@500;600;700;800&display=swap" />
   <link rel="stylesheet" href="/table.css" />
 </head>
 <body>
   <div id="app">
-    <!-- Live stream (or placeholder) fills the background -->
+    <!-- Studio: the camera feed (or a sample studio image) with the table overlay aligned to it -->
     <div id="stage">
-      <video id="stream" autoplay playsinline muted></video>
-      <div id="placeholder">
-        <div class="ph-wall"></div>
-        <div class="ph-strips"><i></i><i></i><i></i><i></i><i></i><i></i></div>
-        <div class="ph-sign"><span id="signName">LIVEBET</span><small>Live blackjack</small></div>
-        <div class="bokeh"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-        <div class="ph-dealer"><div class="ph-head"></div><div class="ph-body"></div></div>
-        <div class="ph-glow"></div>
-        <div class="ph-text">
-          <div class="ph-live"><span></span>Studio opening soon</div>
-          <div class="ph-sub">Your dealer appears here once the camera is live. The game runs normally.</div>
+      <div id="stageBlur"></div>
+      <div id="scene">
+        <img id="studioImg" src="studio.jpg" alt="" draggable="false" />
+        <video id="stream" autoplay playsinline muted></video>
+        <svg id="rim" viewBox="0 0 1778 1000" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <linearGradient id="rimG" x1="0" x2="1"><stop offset="0" stop-color="#ff3fd1"/><stop offset=".5" stop-color="#22e5ff"/><stop offset="1" stop-color="#ff3fd1"/></linearGradient>
+            <filter id="rimBlur" x="-5%" y="-50%" width="110%" height="200%"><feGaussianBlur stdDeviation="5"/></filter>
+            <path id="arc1" d="M 600 676 Q 889 738 1178 676" />
+          </defs>
+          <path class="rim-glow" d="M 0 690 Q 35.6 618 266.7 606 L 1511 606 Q 1742 618 1778 700" fill="none" stroke="url(#rimG)" stroke-width="10" filter="url(#rimBlur)"/>
+          <path class="rim-line" d="M 0 690 Q 35.6 618 266.7 606 L 1511 606 Q 1742 618 1778 700" fill="none" stroke="url(#rimG)" stroke-width="2.2"/>
+          <text class="felt-text big"><textPath href="#arc1" startOffset="50%" text-anchor="middle">BLACKJACK PAYS 3 TO 2</textPath></text>
+        </svg>
+        <div id="feltSub">Dealer stands on all 17s</div>
+        <div id="dealerArea">
+          <div class="cards" id="dealerCards"></div>
+          <div class="value-badge hidden" id="dealerValue"></div>
         </div>
+        <div id="seats"></div>
+        <div id="tableMessage"></div>
       </div>
+      <div id="placeholder"><div class="ph-live"><span></span><b>Preview</b> sample studio image</div></div>
       <button id="unmute" class="hidden glass" title="Video sound">Video sound off</button>
     </div>
 
@@ -43,11 +53,10 @@
 
     <!-- Status panel: phase + countdown -->
     <div id="status">
-      <div class="lights"><i data-l="betting"></i><i data-l="dealing"></i><i data-l="closed"></i></div>
+            <svg id="ring" viewBox="0 0 44 44"><circle cx="22" cy="22" r="19" class="ring-bg"/><circle cx="22" cy="22" r="19" class="ring-fg" id="ringFg"/></svg>
+      <div id="ringText"></div>
       <div id="phaseLabel">Connecting</div>
       <div id="phaseSub"></div>
-      <svg id="ring" viewBox="0 0 44 44"><circle cx="22" cy="22" r="19" class="ring-bg"/><circle cx="22" cy="22" r="19" class="ring-fg" id="ringFg"/></svg>
-      <div id="ringText"></div>
     </div>
 
     <!-- Table info, streak and results history -->
@@ -63,75 +72,24 @@
       <div id="history" title="Recent dealer results"></div>
     </div>
 
-    <!-- The felt -->
-    <div id="tableWrap">
-      <svg id="felt" viewBox="0 0 1000 420" preserveAspectRatio="none">
-        <defs>
-          <radialGradient id="feltGrad" cx="50%" cy="10%" r="95%">
-            <stop offset="0%" stop-color="#1a2d66"/>
-            <stop offset="55%" stop-color="#0e1a44"/>
-            <stop offset="100%" stop-color="#070d26"/>
-          </radialGradient>
-          <linearGradient id="rail" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#151a33"/>
-            <stop offset="45%" stop-color="#0a0e20"/>
-            <stop offset="100%" stop-color="#04060f"/>
-          </linearGradient>
-          <linearGradient id="goldLine" x1="0" x2="1">
-            <stop offset="0%" stop-color="#ff3fd1"/><stop offset="50%" stop-color="#22e5ff"/><stop offset="100%" stop-color="#ff3fd1"/>
-          </linearGradient>
-          <filter id="neonBlur" x="-10%" y="-10%" width="120%" height="130%"><feGaussianBlur stdDeviation="6"/></filter>
-          <filter id="grain" x="0" y="0" width="100%" height="100%">
-            <feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" stitchTiles="stitch"/>
-            <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .09 0"/>
-            <feComposite in2="SourceGraphic" operator="in"/>
-          </filter>
-          <path id="arcText1" d="M 220 150 Q 500 272 780 150" />
-          <path id="arcText2" d="M 300 196 Q 500 284 700 196" />
-        </defs>
-        <path class="rail" d="M 4 0 L 996 0 Q 996 420 500 420 Q 4 420 4 0 Z" fill="url(#rail)"/>
-        <path class="felt" d="M 26 0 L 974 0 Q 974 396 500 396 Q 26 396 26 0 Z" fill="url(#feltGrad)"/>
-        <path d="M 26 0 L 974 0 Q 974 396 500 396 Q 26 396 26 0 Z" fill="#fff" filter="url(#grain)" opacity=".9"/>
-        <path d="M 26 0 L 974 0 Q 974 396 500 396 Q 26 396 26 0 Z" fill="none" stroke="url(#goldLine)" stroke-width="8" filter="url(#neonBlur)" class="neon-glow"/>
-        <path d="M 26 0 L 974 0 Q 974 396 500 396 Q 26 396 26 0 Z" fill="none" stroke="url(#goldLine)" stroke-width="2.5"/>
-        <path d="M 50 0 L 950 0 Q 950 372 500 372 Q 50 372 50 0 Z" fill="none" stroke="rgba(34,229,255,.16)" stroke-width="1.2"/>
-        <text class="felt-text big"><textPath href="#arcText1" startOffset="50%" text-anchor="middle">BLACKJACK PAYS 3 TO 2</textPath></text>
-        <text class="felt-text"><textPath href="#arcText2" startOffset="50%" text-anchor="middle">DEALER STANDS ON ALL 17s</textPath></text>
-        <g class="shoe" transform="translate(800 16)"><rect width="92" height="44" rx="8" fill="rgba(10,16,40,.7)" stroke="rgba(34,229,255,.5)"/><rect x="10" y="9" width="62" height="26" rx="4" fill="#3b2a8f"/><rect x="74" y="9" width="8" height="26" rx="2" fill="#22e5ff"/></g>
-      </svg>
-      <div id="dealerArea">
-        <div class="cards" id="dealerCards"></div>
-        <div class="value-badge hidden" id="dealerValue"></div>
-      </div>
-      <div id="seats"></div>
-      <div id="tableMessage"></div>
-    </div>
-
-    <!-- Decision bar, shown on your turn -->
-    <div id="decision" class="hidden">
-      <button data-act="double" class="dec dbl"><svg viewBox="0 0 24 24"><text x="12" y="17" text-anchor="middle" font-size="14" font-weight="800" fill="currentColor">2×</text></svg>Double</button>
-      <button data-act="hit" class="dec hit"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>Hit</button>
-      <button data-act="stand" class="dec stand"><svg viewBox="0 0 24 24"><path d="M5 12h14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>Stand</button>
-      <button data-act="split" class="dec split"><svg viewBox="0 0 24 24"><path d="M12 4v6M12 10 6 18M12 10l6 8M6 18l-1-4M6 18l4-1M18 18l1-4M18 18l-4-1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/></svg>Split</button>
-      <div id="decTimer"></div>
-    </div>
-
     <!-- Bottom bar -->
     <footer id="bottombar">
       <div class="stats">
-        <div class="stat bal-stat"><i class="wallet-ico"><svg viewBox="0 0 24 24"><path d="M3 7a3 3 0 0 1 3-3h11v3H6a1 1 0 0 0 0 2h14v11H6a3 3 0 0 1-3-3V7zm13 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z" fill="currentColor"/></svg></i><div><label>Your balance</label><b id="balance">–</b></div></div>
-        <div class="stat"><label>Total bet</label><b id="totalBet">0</b></div>
-        <div class="stat"><label>Round</label><b id="roundNo">–</b></div>
+        <div class="stat bal-stat"><i class="wallet-ico"><svg viewBox="0 0 24 24"><path d="M3 7a3 3 0 0 1 3-3h11v3H6a1 1 0 0 0 0 2h14v11H6a3 3 0 0 1-3-3V7zm13 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z" fill="currentColor"/></svg></i><div><label>Your balance</label><b id="balance">–</b><small id="totalLine">Bet <span id="totalBet">0</span> · Round <span id="roundNo">–</span></small></div></div>
       </div>
       <div id="betControls">
-        <button id="undoBtn" class="ctl">↶ Undo</button>
+        <button id="undoBtn" class="ctl round" title="Undo last chip"><svg viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4 12h10a6 6 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 -3)"/></svg></button>
         <div id="chipTray"></div>
-        <button id="repeatBtn" class="ctl">⟳ Repeat</button>
-        <button id="doubleBetBtn" class="ctl">2× Bet</button>
+        <button id="repeatBtn" class="ctl round" title="Repeat last bet"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5.3M20 12a8 8 0 0 1-14 5.3M18 3v4h-4M6 21v-4h4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button id="doubleBetBtn" class="ctl round" title="Double your bet">2×</button>
       </div>
-      <div class="seat-ctl">
-        <button id="leaveBtn" class="ctl hidden">Leave seat</button>
+      <div id="decision">
+        <button data-act="hit" class="dec hit"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="11" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19 13v8M15 17h8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>Hit</button>
+        <button data-act="stand" class="dec stand"><svg viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12m0-7.5a1.5 1.5 0 0 1 3 0V12m0-6a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-7 7h-.5A6.5 6.5 0 0 1 5 16.5V11a1.5 1.5 0 0 1 3 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Stand</button>
+        <button data-act="double" class="dec dbl"><span class="x2">2×</span>Double</button>
+        <button data-act="split" class="dec split"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><rect x="13" y="8" width="8" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>Split</button>
       </div>
+      <button id="leaveBtn" class="ctl hidden">Leave seat</button>
     </footer>
 
     <!-- Chat -->

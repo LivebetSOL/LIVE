@@ -38,7 +38,6 @@
     $('brandName').textContent = c.brandName;
     $('loginBrand').textContent = c.brandName;
     $('tableName').textContent = c.tableName;
-    $('signName').textContent = c.brandName;
     $('tableLimits').textContent = `${c.tableName} · Min ${c.minBet} · Max ${c.maxBet} ${c.currency.code === 'PLAY' ? 'chips' : c.currency.code}`;
     document.title = `${c.brandName} · Live Blackjack`;
     selectedChip = selectedChip ?? c.chips[1] ?? c.chips[0];
@@ -50,7 +49,6 @@
     $('guestBox').style.display = c.allowGuests && !c.gateEnabled ? '' : 'none';
     if (c.demo) {
       $('dealerBtn').classList.remove('hidden');
-      document.querySelector('.ph-sub').textContent = 'Preview build: the game runs in your browser with free chips and three demo bots. Open the dealer console to deal cards by hand.';
     }
     tryResume();
   });
@@ -101,7 +99,7 @@
       floatAmount(ev.net, bj);
       streak = ev.net > 0 ? streak + 1 : ev.net < 0 ? 0 : streak;
       $('streakN').textContent = streak;
-      $('streak').classList.toggle('hidden', streak < 2);
+      $('streak').classList.toggle('hidden', streak < 1);
       if (ev.net > 0) toast(`You win ${fmt(ev.net, cfg.currency)}`, 'win');
       else if (ev.net === 0) toast('Push. Stake returned.');
       else toast(`Dealer wins this one (${fmt(-ev.net, cfg.currency)})`, 'lose');
@@ -231,7 +229,9 @@
       const b = document.createElement('button');
       b.className = 'chip' + (c === selectedChip ? ' sel' : '');
       b.title = 'Chip ' + c;
-      b.appendChild(chipEl(c, cfg.chips));
+      const face = chipEl(c, cfg.chips);
+      face.querySelector('span').insertAdjacentHTML('beforeend', '<small>chips</small>');
+      b.appendChild(face);
       b.onclick = () => {
         selectedChip = c;
         sfx.click();
@@ -292,12 +292,10 @@
   });
 
   function renderDecision() {
-    const show = actions.length > 0;
-    $('decision').classList.toggle('hidden', !show);
+    // The four buttons always stay in the bar; they light up when it is your turn.
+    $('decision').classList.toggle('active', actions.length > 0);
     document.querySelectorAll('#decision .dec').forEach((b) => {
-      const ok = actions.includes(b.dataset.act);
-      b.disabled = !ok;
-      b.classList.toggle('gone', !ok && (b.dataset.act === 'split' || b.dataset.act === 'double'));
+      b.disabled = !actions.includes(b.dataset.act);
     });
   }
 
@@ -334,8 +332,6 @@
     setPhaseLabel(PHASE_LABEL[state.phase] || state.phase);
     $('phaseSub').textContent = state.phase === 'PLAYING' && state.turn ? (state.seats[state.turn.seat]?.name || '') + ' to act' : state.phase === 'BETTING' ? 'Bets close soon' : '';
     if (state.online) $('onlineN').textContent = state.online;
-    const light = state.phase === 'BETTING' ? 'betting' : state.phase === 'IDLE' ? '' : state.phase === 'RESULT' ? 'closed' : 'dealing';
-    document.querySelectorAll('#status .lights i').forEach((i) => i.classList.toggle('on', i.dataset.l === light));
   }
 
   function renderDealer() {
@@ -363,13 +359,52 @@
     }
   }
 
-  // Seat geometry: seat 1 on the dealer's left (the player's right), seat 7 on the far left.
+  // Seat geometry, in fractions of the studio picture: an arc along the near edge of the felt.
+  // Seat 1 is on the dealer's left (the player's right), seat 7 on the far left.
+  const isPhone = () => window.innerWidth <= 760;
   function seatPos(i) {
-    const a = (Math.PI * (15 + (i * 150) / 6)) / 180; // 15°..165°
-    const x = 50 + 42 * Math.cos(a);
-    const y = 30 + 48 * Math.sin(a);
-    return { x, y };
+    const a = (Math.PI * (14 + (i * 152) / 6)) / 180; // 14°..166°
+    return isPhone()
+      ? { x: 0.5 + 0.15 * Math.cos(a), y: 0.71 + 0.16 * Math.sin(a) }
+      : { x: 0.5 + 0.405 * Math.cos(a), y: 0.722 + 0.122 * Math.sin(a) };
   }
+
+  // Size #scene to the 16:9 studio picture and publish sizes as CSS variables.
+  function layout() {
+    const VW = window.innerWidth;
+    const VH = window.innerHeight;
+    const root = document.documentElement.style;
+    let w, h, left, top;
+    if (isPhone()) {
+      h = VH - 150 - 46;
+      w = (h * 16) / 9;
+      left = (VW - w) / 2;
+      top = 46;
+    } else {
+      h = Math.min(VH, (VW * 9) / 16);
+      w = (h * 16) / 9;
+      left = (VW - w) / 2;
+      top = Math.max(0, Math.min(56, VH - 88 - h * 0.9));
+    }
+    const sc = $('scene').style;
+    sc.left = left + 'px';
+    sc.top = top + 'px';
+    sc.width = w + 'px';
+    sc.height = h + 'px';
+    root.setProperty('--sw', w + 'px');
+    root.setProperty('--cw', (isPhone() ? w * 0.03 : w * 0.03) + 'px');
+    root.setProperty('--rw', (isPhone() ? w * 0.04 : w * 0.064) + 'px');
+    const chatW = Math.round(Math.max(260, Math.min(380, VW * 0.21)));
+    root.setProperty('--chat-w', chatW + 'px');
+    root.setProperty('--chat-h', Math.max(200, Math.round(top + h * 0.58 - 72)) + 'px');
+    [...$('seats').children].forEach((el, i) => {
+      const p = seatPos(i);
+      el.style.left = p.x * 100 + '%';
+      el.style.top = p.y * 100 + '%';
+    });
+  }
+  window.addEventListener('resize', layout);
+  layout();
 
   function renderSeats() {
     const wrap = $('seats');
@@ -380,9 +415,9 @@
         const el = document.createElement('div');
         el.className = 'seat';
         const p = seatPos(i);
-        el.style.left = p.x + '%';
-        el.style.top = p.y + '%';
-        el.innerHTML = `<div class="hands"></div><button class="spot"><span class="spot-ring"></span><span class="stack"></span><span class="spot-num">${i + 1}</span></button><div class="upright"><span class="spot-amt"></span><div class="tag"><span class="ava-slot"></span><div class="seat-name"></div><span class="holder">Holder</span></div></div>`;
+        el.style.left = p.x * 100 + '%';
+        el.style.top = p.y * 100 + '%';
+        el.innerHTML = `<div class="hands"></div><button class="spot" title="Seat ${i + 1}"><span class="ring"></span><span class="sit-label">Sit</span><span class="stack"></span></button><span class="spot-amt"></span><div class="tag"><span class="ava-slot"></span><div class="who"><div class="seat-name"></div><span class="holder">Holder</span></div></div>`;
         el.querySelector('.spot').onclick = () => onSpot(i);
         wrap.appendChild(el);
       }
@@ -390,6 +425,7 @@
     state.seats.forEach((s, i) => {
       const el = wrap.children[i];
       el.classList.toggle('empty', !s);
+      el.classList.toggle('locked', !s && mine !== -1);
       el.classList.toggle('mine', i === mine);
       el.classList.toggle('turn', state.turn?.seat === i);
       el.classList.toggle('pending', state.pending?.seat === i);
@@ -400,10 +436,11 @@
         name.textContent = '';
         el.querySelector('.tag').style.display = 'none';
         el.querySelector('.ava-slot').dataset.n = '';
-        amt.textContent = mine === -1 ? 'Sit here' : '';
+        amt.textContent = '';
         hands.innerHTML = '';
         drawStack(el.querySelector('.stack'), 0);
         el.querySelector('.spot').classList.remove('has-bet');
+        amt.style.visibility = 'hidden';
         return;
       }
       name.textContent = s.name + (s.leaving ? ' (leaving)' : '');
@@ -416,6 +453,7 @@
       el.querySelector('.tag').style.display = '';
       const totalBet = s.bet + s.hands.reduce((a, h) => a + h.bet, 0);
       amt.textContent = totalBet ? fmt(totalBet, cfg.currency) : i === mine && state.phase === 'BETTING' ? 'Tap to bet' : '';
+      amt.style.visibility = totalBet || i === mine ? '' : 'hidden';
       el.querySelector('.spot').classList.toggle('has-bet', totalBet > 0);
       drawStack(el.querySelector('.stack'), totalBet);
 
@@ -443,7 +481,7 @@
     });
   }
 
-  // Chips stacked in 3D on the tilted felt.
+  // Bet chips drawn as an upright stack of ellipses on the felt.
   function drawStack(box, minorAmount) {
     const key = String(minorAmount);
     if (box.dataset.k === key) return;
@@ -451,9 +489,10 @@
     box.innerHTML = '';
     if (!minorAmount) return;
     const major = minorAmount / 10 ** cfg.currency.decimals;
-    toChips(major, cfg.chips).forEach((c, k) => {
-      const ch = chipEl(c, cfg.chips, 'in-stack');
-      ch.style.transform = `translateZ(${k * 3.2}px)`;
+    toChips(major, cfg.chips).slice(-8).forEach((c, k) => {
+      const ch = document.createElement('i');
+      ch.className = 'pchip c' + Math.max(0, cfg.chips.indexOf(c));
+      ch.style.setProperty('--k', k);
       box.appendChild(ch);
     });
   }
@@ -514,7 +553,6 @@
   function tick() {
     const ring = $('ringFg');
     const C = 2 * Math.PI * 19;
-    const dt = $('decTimer');
     if (state?.timer) {
       const left = Math.max(0, state.timer.endsAt - (Date.now() + clockOffset)) / 1000;
       const frac = left / state.timer.seconds;
@@ -526,12 +564,9 @@
       const mineNow = (state.timer.kind === 'decision' && actions.length) || (state.timer.kind === 'betting' && mySeatIdx() !== -1);
       if (mineNow && sec <= 5 && sec > 0 && sec !== lastTick) sfx.tick();
       lastTick = sec;
-      dt.textContent = Math.ceil(left);
-      dt.style.setProperty('--p', frac);
     } else {
       ring.style.strokeDashoffset = C;
       $('ringText').textContent = '';
-      dt.textContent = '';
     }
     requestAnimationFrame(tick);
   }
@@ -575,14 +610,6 @@
     });
   };
   $('chatToggle').onclick = () => $('chat').classList.toggle('open');
-  // Chat floats over the video, above the felt, so opening it never moves the table.
-  const placeChat = () => {
-    const top = $('tableWrap').getBoundingClientRect().top;
-    document.documentElement.style.setProperty('--felt-top', Math.round(top) + 'px');
-  };
-  new ResizeObserver(placeChat).observe(document.body);
-  window.addEventListener('resize', placeChat);
-  setTimeout(placeChat, 300);
   $('chatClose').onclick = () => $('chat').classList.remove('open');
   if (window.innerWidth < 900) $('chat').classList.remove('open');
 
