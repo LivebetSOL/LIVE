@@ -34,7 +34,7 @@ const cfg = {
     { name: 'Holder', pct: 0.1, cashbackPct: 0, vipSeat: false }, { name: 'Silver', pct: 0.25, cashbackPct: 0, vipSeat: false },
     { name: 'Gold', pct: 0.5, cashbackPct: 0, vipSeat: true }, { name: 'Diamond', pct: 1, cashbackPct: 0, vipSeat: true },
   ],
-  vipSeats: [3], vipMinTier: 'Gold',
+  vipSeats: [3], vipMinTier: 'Gold', maxSkippedRounds: 1, seatCooldownSeconds: 15,
   avatars: ['🂡', '🃏', '♠️', '♥️', '♦️', '♣️', '🎲', '🔥', '💎', '🚀', '🐺', '🦊', '🐸', '👑', '🌙', '⚡'],
 };
 
@@ -138,7 +138,7 @@ const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const fakeAddress = () => Array.from({ length: 44 }, () => B58[Math.floor(Math.random() * 58)]).join('');
 const holderOf = (u) =>
   u.username && !u.funding_wallet
-    ? { ok: false, amount: null, share: null, tier: null, reason: 'Deposit from the wallet that holds the token to unlock betting. Open Deposit / Withdraw.' }
+    ? { ok: false, amount: null, share: null, tier: null, reason: 'Make your first deposit from the wallet that holds the token to unlock holder perks.' }
     : { ok: true, amount: u.share ? Math.round(u.share * 1e7) : null, share: u.share ?? null, tier: u.tier, reason: null };
 function walletOf(u) {
   u.deposit_address ||= fakeAddress();
@@ -264,7 +264,6 @@ function handle(sock, ev, p, ack) {
       }
       case 'sit': {
         mayPlay();
-        if (!holderOf(sock.user).ok) throw new Error(holderOf(sock.user).reason);
         if (cfg.vipSeats.includes(Number(p.seat)) && !['Gold', 'Diamond'].includes(sock.user.tier)) throw new Error('That is the VIP seat, for Gold holders and up.');
         table.sit(sock.user, Number(p.seat));
         scheduleDrop(sock.user);
@@ -273,7 +272,10 @@ function handle(sock, ev, p, ack) {
       case 'leave': table.leave(sock.user.id); return ack({ ok: true });
       case 'bet': table.setBet(sock.user.id, Number(p.amount)); return ack({ ok: true, ...me() });
       case 'action': table.action(sock.user.id, String(p.act)); return ack({ ok: true });
-      case 'behind': mayPlay(); table.betBehind(sock.user, Number(p.seat), Number(p.amount)); return ack({ ok: true, ...me() });
+      case 'behind':
+        mayPlay();
+        if (!holderOf(sock.user).ok) throw new Error('Bet Behind is a holder perk. ' + holderOf(sock.user).reason);
+        table.betBehind(sock.user, Number(p.seat), Number(p.amount)); return ack({ ok: true, ...me() });
       case 'chat': broadcast('chat', chat.post(sock.user, p.text)); return ack({ ok: true });
     }
     ack({ ok: false, error: 'unknown' });
@@ -308,7 +310,7 @@ function giveDrop(u) {
 function scheduleDrop(u) {
   if (dropTimer) return;
   dropTimer = setTimeout(function next() {
-    const seated = table.seats.filter((s) => s && !s.leaving).map((s) => users.get(s.userId)).filter((x) => x && !x.is_guest);
+    const seated = table.seats.filter((s) => s && !s.leaving).map((s) => users.get(s.userId)).filter((x) => x && !x.is_guest && holderOf(x).ok); // drops are a holder perk
     const human = seated.find((x) => x.username && !ledger.balance(x.id, 'USDC_BONUS'));
     const pick = human && Math.random() < 0.7 ? human : seated[Math.floor(Math.random() * seated.length)];
     if (pick) giveDrop(pick);
@@ -334,7 +336,7 @@ class Bot {
     if (!s || s.userId !== this.user.id || this.busy) return;
     if (table.phase === 'BETTING' && s.bet === 0 && !this.betRound) {
       this.betRound = table.roundId;
-      if (Math.random() < 0.15) return; // sit this one out
+      if (Math.random() < 0.15 && !s.skipped) return; // sit this one out (never twice in a row)
       this.busy = true;
       setTimeout(() => {
         this.busy = false;

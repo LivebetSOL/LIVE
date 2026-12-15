@@ -28,6 +28,8 @@ export class Table {
     this.guard = guard; // (userId, extraStakeMinor) => throws if the player may not stake more (limits, breaks)
     this.limitsProvider = limitsProvider; // () => { min, max, exposureCap } in minor units, read at each round start
     this.behind = []; // Bet Behind: { seat, userId, name, amount, result, payout }
+    this.cooldowns = new Map(); // userId -> time they may sit again (after losing a seat for not betting)
+    this.now = () => Date.now();
 
     this.phase = 'IDLE';
     this.seats = Array(SEAT_COUNT).fill(null);
@@ -128,6 +130,8 @@ export class Table {
     if (!(seatIdx >= 0 && seatIdx < SEAT_COUNT)) throw new Error('No such seat.');
     if (this.seats[seatIdx]) throw new Error('That seat is taken.');
     if (this.seatOf(user.id) !== -1) throw new Error('You already have a seat.');
+    const wait = (this.cooldowns.get(user.id) || 0) - this.now();
+    if (wait > 0) throw new Error(`You lost your seat for not betting. You can sit again in ${Math.ceil(wait / 1000)} seconds.`);
     // Seated players can't bet behind: a Bet Behind is returned when its owner sits down.
     if (this.behind.some((b) => b.userId === user.id)) {
       if (this.phase !== 'BETTING') throw new Error('Your Bet Behind is still in play. Take a seat after this round.');
@@ -274,17 +278,32 @@ export class Table {
     if (this.phase !== 'BETTING') return;
     this._clearTimer();
     let any = false;
-    for (const s of this.seats) {
+    const idle = []; // seats that sat out more rounds in a row than allowed
+    const maxSkip = this.cfg.maxSkippedRounds ?? 1;
+    for (const [i, s] of this.seats.entries()) {
       if (!s) continue;
       if (s.bet > 0) {
         s.hands = [{ ...newHand(s.bet), bonus: s.betBonus || 0 }];
         s.lastBet = s.bet;
+        s.skipped = 0;
         any = true;
+      } else if (!s.leaving) {
+        s.skipped = (s.skipped || 0) + 1;
+        if (s.skipped > maxSkip) idle.push(i);
       }
       s.bet = 0;
       s.betBonus = 0;
     }
     this._refundBehind((b) => !this.seats[b.seat]?.hands.length, 'The player you bet behind did not bet. Bet returned.');
+    // Free the seats of players who keep sitting without betting, so others can play. Short cooldown.
+    const cooldown = (this.cfg.seatCooldownSeconds ?? 15) * 1000;
+    for (const i of idle) {
+      const uid = this.seats[i].userId;
+      this.seats[i] = null;
+      this.cooldowns.set(uid, this.now() + cooldown);
+      this.onEvent(uid, { type: 'toast', text: `You didn't bet ${maxSkip + 1} rounds in a row, so your seat was freed for other players. You can sit again in ${cooldown / 1000} seconds.` });
+      this.onEvent(uid, { type: 'seatLost', until: this.now() + cooldown });
+    }
     if (!any) {
       this.db.prepare("UPDATE rounds SET status = 'empty', ended_at = ? WHERE id = ?").run(Date.now(), this.roundId);
       this.startBetting();
@@ -596,6 +615,7 @@ export class Table {
           bet: s.bet,
           lastBet: s.lastBet,
           leaving: s.leaving,
+          skipped: s.skipped || 0,
           hands: s.hands.map((h) => ({ ...h, value: handValue(h.cards), blackjack: isBlackjack(h) })),
         }
       ),

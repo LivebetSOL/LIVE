@@ -39,12 +39,17 @@ export const config = {
   maxBet: num(env.MAX_BET, 25), // fixed max for PLAY tables; USDC tables follow the bankroll (DYNAMIC_LIMITS)
   chips: (env.CHIPS || '0.5,1,5,10,25').split(',').map(Number), // chips above the current max bet are greyed out
 
+  // Idle seats: a player may sit out this many rounds in a row; one more and the seat is freed,
+  // with a short cooldown before they can sit again (gives others a chance at the table and its drops).
+  maxSkippedRounds: num(env.MAX_SKIPPED_ROUNDS, 1),
+  seatCooldownSeconds: num(env.SEAT_COOLDOWN_SECONDS, 15),
+
   // Who can take a seat
-  // Guests can always watch and chat. They can never sit or bet.
+  // Guests can always watch and chat. They can never sit or bet. Any signed-in player can sit and bet.
   allowGuests: bool(env.ALLOW_GUESTS, true), // false hides the guest option (watching needs no sign-in)
   tokenMint: env.TOKEN_MINT || '', // Pump.fun or Meteora mint address
-  gateEnabled: bool(env.GATE_ENABLED, !!env.TOKEN_MINT), // require holding TOKEN_MINT to sit or bet (on once a mint is set)
-  minHoldPct: num(env.MIN_HOLD_PCT, 0.1), // % of total supply a player must hold to play (editable on /admin)
+  gateEnabled: bool(env.GATE_ENABLED, !!env.TOKEN_MINT), // holder perks (drops, tiers, VIP seat, cashback, Bet Behind) need TOKEN_MINT; off = everyone gets them
+  minHoldPct: num(env.MIN_HOLD_PCT, 0.1), // % of total supply needed for holder perks (editable on /admin); anyone can play
   // Holder tiers: Name:minPercentOfSupply:cashbackPercent, lowest first (editable on /admin).
   // Cashback pays back that % of a losing round.
   holderTiers: parseTiers(env.HOLDER_TIERS || 'Holder:0.1:0,Silver:0.25:0,Gold:0.5:0,Diamond:1:0'),

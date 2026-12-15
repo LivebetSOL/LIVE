@@ -51,11 +51,9 @@
     selectedChip = selectedChip ?? c.chips[1] ?? c.chips[0];
     renderChips();
     setupStream();
-    $('gateNote').textContent = c.demo
-      ? `Only token holders can play (at least ${c.minHoldPct}% of the supply). Create an account, then verify you're a holder under Deposit / Withdraw. The preview has a sample deposit button. Guests can watch and chat.`
-      : c.gateEnabled
-        ? `Only token holders can play: at least ${c.minHoldPct}% of the supply. Connect the wallet that holds it, or create an account and deposit from that wallet. Anyone can watch and chat.`
-        : 'Connect a wallet or create an account to play. Guests can watch and chat.';
+    $('gateNote').textContent = c.gateEnabled || c.demo
+      ? `Anyone with an account can play. Token holders (at least ${c.minHoldPct}% of the supply) also get free-bet drops, a tier badge, the VIP seat and Bet Behind: connect the wallet that holds it, or make your first deposit from it.${c.demo ? ' The preview has a sample deposit button.' : ''} Guests can watch and chat.`
+      : 'Connect a wallet or create an account to play. Guests can watch and chat.';
     $('guestBox').style.display = c.allowGuests ? '' : 'none';
     if (c.demo) {
       $('dealerBtn').classList.remove('hidden');
@@ -292,6 +290,7 @@
   }
 
   let chipKey = '';
+  let warnedRound = null;
   function renderChips() {
     const cap = chipCap();
     const usable = cfg.chips.filter((c) => minor(c) <= cap);
@@ -327,6 +326,7 @@
       if (r.ok) sfx.chip();
       if (!r.ok) {
         toast(r.error, 'lose');
+        if (/Not enough balance/.test(r.error)) window.BJWallet?.open('deposit');
         onFail && onFail();
       }
     });
@@ -578,7 +578,7 @@
       const el = wrap.children[i];
       const behind = (state.behind || []).filter((b) => b.seat === i);
       const mineB = me && behind.find((b) => b.userId === me.user.id);
-      const canBB = !!(s && me && mine === -1 && state.phase === 'BETTING' && !s.leaving); // seated players can't bet behind
+      const canBB = !!(s && me && mine === -1 && state.phase === 'BETTING' && !s.leaving && (!cfg.gateEnabled || me.holder?.ok)); // holders without a seat only
       el.classList.toggle('can-bb', canBB);
       el.querySelector('.bb').textContent = mineB ? `Behind ${fmt(mineB.amount, cfg.currency)} +` : '+ Bet behind';
       el.querySelector('.bb-x').style.display = mineB && state.phase === 'BETTING' ? '' : 'none';
@@ -695,7 +695,7 @@
     if (!s && mine === -1) {
       socket.emit('sit', { seat: i }, (r) => {
         if (!r.ok) toast(r.error, 'lose');
-        if (!r.ok && /^Deposit from the wallet/.test(r.error)) window.BJWallet?.open('deposit');
+        else if (!(me.balance + (me.bonus || 0) > 0)) toast('You have a seat. Deposit to start betting.');
       });
     } else if (i === mine) addChip();
   }
@@ -729,6 +729,11 @@
       $('tableLimits').textContent = `${cfg.tableName} · Min ${fmt(L.min, cfg.currency)} · Max ${fmt(L.max, cfg.currency)}`;
     }
     renderChips(); // grey out chips above the max bet or the balance
+    // one round sat out already: warn before the seat is freed
+    if (seat && state.phase === 'BETTING' && seat.skipped >= (cfg.maxSkippedRounds ?? 1) && warnedRound !== state.roundId) {
+      warnedRound = state.roundId;
+      toast('Place a bet this round or your seat goes to the next player.');
+    }
     $('leaveBtn').classList.toggle('hidden', !seated);
     const wb = $('walletBtn');
     if (me && !me.user.guest) {

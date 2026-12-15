@@ -107,3 +107,32 @@ test('cannot overbet balance or act out of turn', () => {
   deal(table, '10S', '7D', '9C');
   assert.throws(() => table.action(b.id, 'hit'));
 });
+
+test('a player who skips two rounds in a row loses the seat, with a cooldown', () => {
+  const { table, a, b } = setup();
+  let t = 1e12;
+  table.now = () => t;
+  table.sit(a, 0);
+  table.sit(b, 1);
+  table.setBet(a.id, 100);
+  table.closeBetting(); // Bob skipped one round: still seated
+  assert.equal(table.seatOf(b.id), 1);
+  table.voidRound();
+  table.startBetting();
+  table.setBet(b.id, 100); // Bob bets: count resets
+  table.setBet(a.id, 100);
+  table.closeBetting();
+  table.voidRound();
+  table.startBetting();
+  table.setBet(a.id, 100);
+  table.closeBetting(); // Bob skips once
+  table.voidRound();
+  table.startBetting();
+  table.setBet(a.id, 100);
+  table.closeBetting(); // and again: seat freed
+  assert.equal(table.seatOf(b.id), -1);
+  assert.throws(() => table.sit(b, 1), /sit again in 15 seconds/);
+  t += 16_000;
+  table.sit(b, 1);
+  assert.equal(table.seatOf(b.id), 1);
+});

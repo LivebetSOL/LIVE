@@ -66,9 +66,7 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
       for (const s of socketsByUser.get(userId) || []) s.emit('event', ev);
     },
     guard: (userId, extra) => {
-      // Token gate: refuse new stakes from anyone whose last check failed (e.g. they sold).
-      const h = players.cache.get(userId)?.info;
-      if (cfg.gateEnabled && h && !h.ok) throw new Error(h.reason || 'You no longer hold enough tokens to play.');
+      // Anyone signed in may play. Holding the token only unlocks perks (drops, tiers, VIP seat, cashback, Bet Behind).
       if (real) compliance.checkStake(userId, extra, countryByUser.get(userId));
     },
     onRoundStart: (roundId) => recheckHolders(roundId),
@@ -90,8 +88,9 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
     for (const s of socketsByUser.get(userId) || []) s.emit('event', { type: 'balance', balance, bonus });
   }
 
-  // Before every round: check each seated player still holds the token (balances older than 30 s are
-  // fetched again, so the RPC sees at most one call per seat per round). Anyone who sold stands up.
+  // Before every round: re-check each seated player's holding (balances older than 30 s are fetched again,
+  // so the RPC sees at most one call per seat per round). Selling only takes away the holder perks:
+  // the tier badge, free-bet drops and cashback. Nobody is stood up for it.
   async function recheckHolders(roundId) {
     if (!cfg.gateEnabled) return;
     for (const seat of [...table.seats]) {
@@ -99,12 +98,18 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
       const u = players.get(seat.userId);
       if (!u) continue;
       const h = await players.holder(u, { maxAgeMs: 30_000 }).catch(() => null);
-      if (!h || h.ok || h.amount === null) continue; // a failed RPC call never stands anyone up
-      if (table.roundId !== roundId || table.phase !== 'BETTING' || table.seats[table.seatOf(u.id)] !== seat) continue;
-      table.leave(u.id);
-      for (const s of socketsByUser.get(u.id) || []) {
-        s.emit('event', { type: 'holder', ...h });
-        s.emit('event', { type: 'toast', text: 'You no longer hold enough tokens, so you left the table. Buy back in to play again.' });
+      if (!h || h.amount === null) continue; // a failed RPC call changes nothing
+      if (table.roundId !== roundId || table.seats[table.seatOf(u.id)] !== seat) continue;
+      const tier = h.ok ? h.tier : null;
+      if (seat.tier !== tier) {
+        const lost = seat.tier && !tier;
+        seat.tier = tier;
+        seat.holder = !!tier;
+        table._changed();
+        for (const s of socketsByUser.get(u.id) || []) {
+          s.emit('event', { type: 'holder', ...h });
+          if (lost) s.emit('event', { type: 'toast', text: 'You no longer hold enough tokens for holder perks. You can keep playing.' });
+        }
       }
     }
   }
@@ -154,6 +159,7 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
       maxBet: cfg.maxBet,
       allowGuests: cfg.allowGuests,
       gateEnabled: cfg.gateEnabled,
+      maxSkippedRounds: cfg.maxSkippedRounds,
       tokenMint: cfg.tokenMint,
       minHoldPct: players.rules().minPct,
       tiers: players.perks(),
@@ -414,15 +420,16 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
       })
     );
 
-    // Guests watch and chat. Sitting and Bet Behind need a token holder (wallet sign-in or account).
-    const mayPlay = async () => {
+    // Guests watch and chat. Anyone signed in can sit and bet; holding the token unlocks the perks,
+    // and Bet Behind is for holders without a seat.
+    const mayPlay = async ({ holderOnly = false } = {}) => {
       need();
       fresh();
       if (user.is_guest) throw new Error('Guests can watch and chat. Connect a wallet or create an account to play.');
       if (real) compliance.canPlay(user.id, countryByUser.get(user.id));
-      const h = await players.holder(user);
+      const h = await players.holder(user).catch(() => ({ ok: false, tier: null, reason: 'Could not check your token balance. Try again shortly.' }));
       socket.emit('event', { type: 'holder', ...h });
-      if (!h.ok) throw new Error(h.reason);
+      if (holderOnly && !h.ok) throw new Error('Bet Behind is a holder perk. ' + (h.reason || ''));
       return h;
     };
 
@@ -430,8 +437,9 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
       reply(ack, async () => {
         const h = await mayPlay();
         const i = Number(seat);
-        if (cfg.tokenMint && cfg.vipSeats.includes(i) && !players.canUseVipSeat(h.tier)) throw new Error(`That is the VIP seat, for ${cfg.vipMinTier} holders and up.`);
-        table.sit({ ...user, tier: h.tier }, i);
+        const tier = h.ok ? h.tier : null;
+        if (cfg.tokenMint && cfg.vipSeats.includes(i) && !players.canUseVipSeat(tier)) throw new Error(`That is the VIP seat, for ${cfg.vipMinTier} holders and up.`);
+        table.sit({ ...user, tier }, i);
         return {};
       })
     );
@@ -440,7 +448,7 @@ export function createServer(cfg = config, { rpc, swapper, tokenBalance, tokenSu
     socket.on('bet', ({ amount } = {}, ack) => reply(ack, () => (need(), table.setBet(user.id, Number(amount)), me())));
     socket.on('behind', ({ seat, amount } = {}, ack) =>
       reply(ack, async () => {
-        await mayPlay();
+        await mayPlay({ holderOnly: true });
         table.betBehind(user, Number(seat), Number(amount));
         return me();
       })

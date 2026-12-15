@@ -105,8 +105,8 @@ export class Players {
     if (!this.cfg.tokenMint) return { ok: !this.cfg.gateEnabled, amount: null, tier: null, wallet, reason: this.cfg.gateEnabled ? 'The token is not set up yet.' : null };
     if (!wallet) {
       const reason = this.real
-        ? 'Deposit from the wallet that holds the token to unlock betting.'
-        : 'This free-chip table checks the token through a wallet sign-in. Connect Phantom to play.';
+        ? 'Make your first deposit from the wallet that holds the token to unlock holder perks.'
+        : 'This play-money table checks the token through a wallet sign-in. Connect Phantom for holder perks.';
       return { ok: !this.cfg.gateEnabled, amount: 0, tier: null, wallet: null, reason: this.cfg.gateEnabled ? reason : null };
     }
     try {
@@ -117,7 +117,7 @@ export class Players {
       const tier = this.tierFor(share);
       const { minPct } = this.rules();
       const ok = !this.cfg.gateEnabled || share >= minPct;
-      return { ok, amount, share, tier: tier?.name || null, wallet, reason: ok ? null : `You need at least ${minPct}% of the token supply to play (that wallet holds ${pctText(share)}).` };
+      return { ok, amount, share, tier: tier?.name || null, wallet, reason: ok ? null : `Holder perks need at least ${minPct}% of the token supply (that wallet holds ${pctText(share)}).` };
     } catch {
       return { ok: false, amount: null, share: null, tier: null, wallet, reason: 'Could not check your token balance. Try again shortly.' };
     }

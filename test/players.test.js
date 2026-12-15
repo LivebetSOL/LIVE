@@ -86,7 +86,7 @@ test('account: a deposit to its personal address from any wallet links that wall
   const { db, ledger, auth, players, payments, compliance, send, house, funds, chain } = solSetup({ [w]: 5000 });
   let acct = auth.register('dep_tester', 'password').user;
   compliance.confirmAge(acct.id);
-  assert.match((await players.holder(acct)).reason, /Deposit from the wallet that holds the token to unlock betting/);
+  assert.match((await players.holder(acct)).reason, /first deposit from the wallet that holds the token to unlock holder perks/);
   const { address } = payments.depositAddress(acct);
   assert.equal(payments.depositAddress(acct).address, address); // stable per account
   assert.notEqual(address, house.publicKey);
