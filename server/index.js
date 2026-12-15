@@ -47,7 +47,7 @@ export function createServer(cfg = config) {
     pendingBroadcast = true;
     queueMicrotask(() => {
       pendingBroadcast = false;
-      const snap = table.snapshot();
+      const snap = { ...table.snapshot(), online: io.engine.clientsCount };
       io.emit('state', snap);
       dealerNs.emit('state', snap);
       for (const [userId, set] of socketsByUser) {
@@ -129,7 +129,8 @@ export function createServer(cfg = config) {
     };
 
     socket.emit('config', publicConfig());
-    socket.emit('state', table.snapshot());
+    socket.emit('state', { ...table.snapshot(), online: io.engine.clientsCount });
+    scheduleBroadcast();
     socket.emit('chatHistory', chat.messages);
 
     socket.on('auth', ({ token } = {}, ack) =>

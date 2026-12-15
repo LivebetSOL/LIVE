@@ -67,7 +67,7 @@ const table = new Table({
     pending = true;
     queueMicrotask(() => {
       pending = false;
-      const snap = table.snapshot();
+      const snap = { ...table.snapshot(), online: sockets.size + bots.length };
       broadcast('state', snap);
       for (const s of sockets) if (s.user) s._deliver('actions', table.availableActions(s.user.id));
       bots.forEach((b) => b.think());
@@ -140,7 +140,7 @@ window.io = function (ns = '/', opts = {}) {
     if (ns === '/dealer' && opts.auth?.pin !== cfg.dealerPin) return sock._deliver('connect_error', new Error('Wrong PIN (preview PIN is 1234)'));
     sock._deliver('connect');
     sock._deliver('config', publicConfig());
-    sock._deliver('state', table.snapshot());
+    sock._deliver('state', { ...table.snapshot(), online: sockets.size + 3 });
     sock._deliver('chatHistory', chat.messages);
   });
   return sock;
@@ -153,6 +153,7 @@ const LINES = ['gl all', 'dealer bust pls 🙏', 'lets gooo', 'nice one', 'ouch'
 class Bot {
   constructor(name, seat, style) {
     this.user = newUser(name);
+    this.user.holder = true;
     this.seat = seat;
     this.style = style;
     this.busy = false;

@@ -17,6 +17,20 @@
   let betStack = []; // chips added this betting phase (for undo)
   let clockOffset = 0;
   let lastRoundId = null;
+  let streak = 0;
+
+  // Simple generated avatar: initials on a colour picked from the name.
+  const HUES = [190, 265, 320, 150, 220, 290, 30, 170];
+  function avatar(name) {
+    const el = document.createElement('i');
+    el.className = 'ava';
+    let h = 0;
+    for (const ch of String(name)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    const hue = HUES[h % HUES.length];
+    el.style.background = `linear-gradient(135deg, hsl(${hue} 90% 62%), hsl(${(hue + 50) % 360} 85% 45%))`;
+    el.textContent = String(name).replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2).toUpperCase() || '?';
+    return el;
+  }
 
   // ---------- connection ----------
   socket.on('config', (c) => {
@@ -24,6 +38,8 @@
     $('brandName').textContent = c.brandName;
     $('loginBrand').textContent = c.brandName;
     $('tableName').textContent = c.tableName;
+    $('signName').textContent = c.brandName;
+    $('tableLimits').textContent = `${c.tableName} · Min ${c.minBet} · Max ${c.maxBet} ${c.currency.code === 'PLAY' ? 'chips' : c.currency.code}`;
     document.title = `${c.brandName} · Live Blackjack`;
     selectedChip = selectedChip ?? c.chips[1] ?? c.chips[0];
     renderChips();
@@ -83,6 +99,9 @@
       const bj = ev.hands.includes('blackjack');
       if (bj) sfx.blackjack(); else if (ev.net > 0) sfx.win(); else if (ev.net === 0) sfx.push(); else sfx.lose();
       floatAmount(ev.net, bj);
+      streak = ev.net > 0 ? streak + 1 : ev.net < 0 ? 0 : streak;
+      $('streakN').textContent = streak;
+      $('streak').classList.toggle('hidden', streak < 2);
       if (ev.net > 0) toast(`You win ${fmt(ev.net, cfg.currency)}`, 'win');
       else if (ev.net === 0) toast('Push. Stake returned.');
       else toast(`Dealer wins this one (${fmt(-ev.net, cfg.currency)})`, 'lose');
@@ -300,12 +319,12 @@
   }
 
   const PHASE_LABEL = {
-    IDLE: 'TAKE A SEAT',
-    BETTING: 'PLACE YOUR BETS',
-    DEALING: 'DEALING',
-    PLAYING: 'DECISIONS',
-    DEALER: 'DEALER PLAYS',
-    RESULT: 'RESULTS',
+    IDLE: 'Take a seat',
+    BETTING: 'Place your bet',
+    DEALING: 'Dealing',
+    PLAYING: 'Decisions',
+    DEALER: 'Dealer plays',
+    RESULT: 'Results',
   };
   function setPhaseLabel(t) {
     $('phaseLabel').textContent = t;
@@ -313,6 +332,8 @@
 
   function renderStatus() {
     setPhaseLabel(PHASE_LABEL[state.phase] || state.phase);
+    $('phaseSub').textContent = state.phase === 'PLAYING' && state.turn ? (state.seats[state.turn.seat]?.name || '') + ' to act' : state.phase === 'BETTING' ? 'Bets close soon' : '';
+    if (state.online) $('onlineN').textContent = state.online;
     const light = state.phase === 'BETTING' ? 'betting' : state.phase === 'IDLE' ? '' : state.phase === 'RESULT' ? 'closed' : 'dealing';
     document.querySelectorAll('#status .lights i').forEach((i) => i.classList.toggle('on', i.dataset.l === light));
   }
@@ -361,7 +382,7 @@
         const p = seatPos(i);
         el.style.left = p.x + '%';
         el.style.top = p.y + '%';
-        el.innerHTML = `<div class="hands"></div><button class="spot"><span class="spot-ring"></span><span class="stack"></span><span class="spot-num">${i + 1}</span></button><div class="upright"><span class="spot-amt"></span><div class="seat-name"></div></div>`;
+        el.innerHTML = `<div class="hands"></div><button class="spot"><span class="spot-ring"></span><span class="stack"></span><span class="spot-num">${i + 1}</span></button><div class="upright"><span class="spot-amt"></span><div class="tag"><span class="ava-slot"></span><div class="seat-name"></div><span class="holder">Holder</span></div></div>`;
         el.querySelector('.spot').onclick = () => onSpot(i);
         wrap.appendChild(el);
       }
@@ -377,6 +398,8 @@
       const hands = el.querySelector('.hands');
       if (!s) {
         name.textContent = '';
+        el.querySelector('.tag').style.display = 'none';
+        el.querySelector('.ava-slot').dataset.n = '';
         amt.textContent = mine === -1 ? 'Sit here' : '';
         hands.innerHTML = '';
         drawStack(el.querySelector('.stack'), 0);
@@ -384,6 +407,13 @@
         return;
       }
       name.textContent = s.name + (s.leaving ? ' (leaving)' : '');
+      const slot = el.querySelector('.ava-slot');
+      if (slot.dataset.n !== s.name) {
+        slot.dataset.n = s.name;
+        slot.replaceChildren(avatar(s.name));
+      }
+      el.querySelector('.holder').style.display = s.holder ? '' : 'none';
+      el.querySelector('.tag').style.display = '';
       const totalBet = s.bet + s.hands.reduce((a, h) => a + h.bet, 0);
       amt.textContent = totalBet ? fmt(totalBet, cfg.currency) : i === mine && state.phase === 'BETTING' ? 'Tap to bet' : '';
       el.querySelector('.spot').classList.toggle('has-bet', totalBet > 0);
@@ -467,6 +497,8 @@
   function renderBottom() {
     if (!cfg) return;
     $('balance').textContent = me ? fmt(me.balance, cfg.currency) : '–';
+    $('balanceTop').textContent = me ? fmt(me.balance, cfg.currency) : '–';
+    $('walletBtn').classList.toggle('connected', !!(me && !me.user.guest));
     const seat = state && state.seats[mySeatIdx()];
     const total = seat ? seat.bet + seat.hands.reduce((a, h) => a + h.bet, 0) : 0;
     $('totalBet').textContent = fmt(total, cfg.currency);
@@ -474,7 +506,7 @@
     const seated = !!seat;
     $('betControls').classList.toggle('disabled', !seated || state.phase !== 'BETTING');
     $('leaveBtn').classList.toggle('hidden', !seated);
-    $('walletBtn').textContent = me && !me.user.guest ? me.user.name + ' ▾' : 'Connect Phantom';
+    $('walletBtn').textContent = me && !me.user.guest ? me.user.name : 'Connect Phantom';
   }
 
   // ---------- countdown ----------
@@ -514,8 +546,12 @@
     const n = document.createElement('b');
     n.textContent = m.name;
     const t = document.createElement('span');
-    t.textContent = ' ' + m.text; // textContent: never render user HTML
-    row.append(n, t);
+    t.textContent = m.text; // textContent: never render user HTML
+    const body = document.createElement('div');
+    body.append(n, t);
+    const time = document.createElement('time');
+    time.textContent = new Date(m.at).toTimeString().slice(0, 5);
+    row.append(avatar(m.name), body, time);
     const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
     log.appendChild(row);
     while (log.children.length > 100) log.firstChild.remove();

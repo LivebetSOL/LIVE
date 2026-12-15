@@ -81,7 +81,7 @@ export class Table {
     if (!(seatIdx >= 0 && seatIdx < SEAT_COUNT)) throw new Error('No such seat.');
     if (this.seats[seatIdx]) throw new Error('That seat is taken.');
     if (this.seatOf(user.id) !== -1) throw new Error('You already have a seat.');
-    this.seats[seatIdx] = { userId: user.id, name: user.name, bet: 0, lastBet: 0, hands: [], leaving: false };
+    this.seats[seatIdx] = { userId: user.id, name: user.name, holder: !!(user.wallet || user.holder), bet: 0, lastBet: 0, hands: [], leaving: false };
     if (this.phase === 'IDLE') this.startBetting();
     this._changed();
   }
@@ -445,6 +445,7 @@ export class Table {
         s && {
           userId: s.userId,
           name: s.name,
+          holder: s.holder,
           bet: s.bet,
           lastBet: s.lastBet,
           leaving: s.leaving,
