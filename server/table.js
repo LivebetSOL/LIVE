@@ -15,13 +15,14 @@ import { toMinor, CURRENCIES, bonusOf } from './currencies.js';
 export const SEAT_COUNT = 7;
 
 export class Table {
-  constructor({ db, ledger, config, onChange = () => {}, onEvent = () => {}, guard = null, limitsProvider = null, onSettled = null }) {
+  constructor({ db, ledger, config, onChange = () => {}, onEvent = () => {}, guard = null, limitsProvider = null, onSettled = null, onRoundStart = null }) {
     this.db = db;
     this.ledger = ledger;
     this.cfg = config;
     this.currency = config.currency;
     this.bonus = bonusOf(config.currency); // free-bet balance (holder drops)
     this.onChange = onChange; // called after every state change
+    this.onRoundStart = onRoundStart; // (roundId) when betting opens: e.g. re-check token holdings
     this.onSettled = onSettled; // ([{ userId, hands: [{ bet, payout, result }] }]) after payouts, for stats and cashback
     this.onEvent = onEvent; // (userId|null, event) for toasts, balance pushes
     this.guard = guard; // (userId, extraStakeMinor) => throws if the player may not stake more (limits, breaks)
@@ -184,6 +185,11 @@ export class Table {
     this.phase = 'BETTING';
     this._setTimer('betting', this.cfg.bettingSeconds, () => this.closeBetting());
     this._changed();
+    try {
+      this.onRoundStart?.(this.roundId);
+    } catch (e) {
+      console.warn('round start:', e.message);
+    }
   }
 
   /** Set this seat's total bet (minor units). The ledger is debited or refunded by the difference. */

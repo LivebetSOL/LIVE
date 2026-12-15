@@ -29,10 +29,12 @@
     cfg = c;
     me = m;
     const on = !!(cfg && cfg.real);
+    const cashier = on || !!cfg?.demo; // the preview shows a sample cashier
     document.body.classList.toggle('real-money', on);
     $('netBadge').textContent = on ? (cfg.payments.network === 'mainnet-beta' ? 'MAINNET' : cfg.payments.network.toUpperCase()) : '';
     $('netBadge').classList.toggle('hidden', !on);
-    $('cashierBtn').classList.toggle('hidden', !on);
+    $('cashierBtn').classList.toggle('hidden', !cashier);
+    $('balCash').classList.toggle('hidden', !cashier || !me || me.user.guest);
   }
 
   async function open(which) {
@@ -69,20 +71,49 @@
     }
     const breakOn = L.excludedUntil > Date.now();
     const breakNote = breakOn ? `<p class="note warn">Your break is on until ${new Date(L.excludedUntil).toLocaleString()}. You can still withdraw.</p>` : '';
-    if (tab === 'deposit') {
-      const first = data.kind === 'account' && !data.wallet;
-      const lockNote = first
-        ? `<p class="note warn">Deposit from the wallet that holds the token to unlock betting. Open that wallet in Phantom: your first deposit links it to your account for good. We check it for the token, and withdrawals go back to it.</p>` : '';
-      body.innerHTML = `${breakNote}${lockNote}
+    if (tab === 'deposit' && data.kind === 'account') {
+      // Username accounts: a personal deposit address. The first wallet that pays in is linked and checked for the token.
+      const linked = data.wallet;
+      body.innerHTML = `${breakNote}
+        <div class="verify ${linked ? 'done' : ''}">
+          <b>${linked ? '✓ Holder wallet linked' : 'Verify you\'re a holder'}</b>
+          <p>${linked
+            ? `Your wallet <b class="w">${esc(short(linked))}</b> is linked. We check it for the token before every round, and withdrawals go back to it.`
+            : 'Send SOL to your personal deposit address from the wallet that holds the token. That wallet gets linked to your account for good, and once we see it holds enough you can play. Use your own wallet, not an exchange.'}</p>
+        </div>
+        <label class="lbl">Your deposit address</label>
+        <div class="dep-addr">
+          <div id="depQr" class="qr"></div>
+          <div class="addr-box"><code id="depAddr">${esc(data.depositAddress || 'not set up')}</code>
+            <button class="ctl" id="copyAddr">Copy address</button>
+            <p class="note">Only send SOL on ${data.network === 'mainnet-beta' ? 'Solana mainnet' : 'Solana ' + esc(data.network) + ' (test SOL)'}. Minimum ${data.minDeposit} SOL. It shows up within a minute or two.</p>
+          </div>
+        </div>
+        <div class="or">or send it straight from Phantom</div>
+        <div class="amt"><input id="depAmt" type="number" min="${data.minDeposit}" step="0.01" value="0.1"><span>SOL</span></div>
+        <div class="quick">${[0.1, 0.5, 1, 2].map((v) => `<button data-v="${v}">${v}</button>`).join('')}</div>
+        <button class="btn gold" id="depBtn" ${breakOn ? 'disabled' : ''}>Deposit with Phantom</button>
+        ${cfg.demo ? '<button class="btn" id="simDep">Preview: pretend a holder wallet sent 0.25 SOL</button>' : ''}`;
+      body.querySelectorAll('.quick button').forEach((b) => (b.onclick = () => ($('depAmt').value = b.dataset.v)));
+      $('depBtn').onclick = deposit;
+      if ($('simDep')) $('simDep').onclick = async () => { await api('/api/demo/deposit', {}); toast('0.25 SOL received. Holder wallet linked.', 'win'); refresh(); };
+      $('copyAddr').onclick = () => navigator.clipboard?.writeText(data.depositAddress).then(() => toast('Address copied.'), () => {});
+      if (data.depositAddress && window.qrcode) {
+        const q = window.qrcode(0, 'M');
+        q.addData('solana:' + data.depositAddress);
+        q.make();
+        $('depQr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+      }
+    } else if (tab === 'deposit') {
+      body.innerHTML = `${breakNote}
         <label class="lbl">Amount</label>
         <div class="amt"><input id="depAmt" type="number" min="${data.minDeposit}" step="0.01" value="0.1"><span>SOL</span></div>
         <div class="quick">${[0.1, 0.5, 1, 2].map((v) => `<button data-v="${v}">${v}</button>`).join('')}</div>
         <button class="btn gold" id="depBtn" ${breakOn ? 'disabled' : ''}>Deposit with Phantom</button>
-        <p class="note">Sends SOL from ${data.wallet ? esc(short(data.wallet)) : 'the wallet open in Phantom'} to the table wallet. It shows up after the network confirms it, usually within a minute.</p>
+        <p class="note">Sends SOL from ${esc(short(data.wallet))} to the table wallet. It shows up after the network confirms it, usually within a minute.</p>
         <details class="manual"><summary>Send by hand instead</summary><p>Send from your connected wallet <b>${esc(short(data.wallet))}</b> only, to:</p><code>${esc(data.house || 'not set up')}</code><p class="note">Transfers from any other wallet can't be matched to you automatically.</p></details>`;
       body.querySelectorAll('.quick button').forEach((b) => (b.onclick = () => ($('depAmt').value = b.dataset.v)));
       $('depBtn').onclick = deposit;
-      if (first) body.querySelector('.manual')?.remove(); // the first deposit must go through Phantom so it carries the account's code
     } else if (tab === 'withdraw') {
       body.innerHTML = `<label class="lbl">Amount</label>
         <div class="amt"><input id="wdAmt" type="number" min="${data.minWithdraw}" step="0.01" value="${Math.max(0, Math.floor((data.balance / LAMPORTS) * 100) / 100)}"><span>SOL</span></div>
@@ -181,6 +212,7 @@
   }
 
   $('cashierBtn').onclick = () => open();
+  $('balCash').onclick = () => open('deposit');
   $('cashClose').onclick = close;
   $('cashier').addEventListener('click', (e) => e.target.id === 'cashier' && close());
   $('cashTabs').addEventListener('click', (e) => {

@@ -81,13 +81,12 @@
     ].map(([v, l, c]) => `<div class="${c || ''}"><b>${esc(v)}</b><span>${l}</span></div>`).join('');
 
     const tiers = cfg.tiers || [];
-    const unit = cfg.demo ? '' : ' tokens';
     $('perks').innerHTML = tiers.map((t, i) => {
       const list = ['Coloured badge on your seat and in chat', 'Free-bet drops while you sit at the table'];
       if (t.vipSeat) list.push('VIP seat');
       if (t.cashbackPct) list.push(`${t.cashbackPct}% cashback on losing rounds`);
-      return `<div class="perk ${'t' + Math.min(3, i)} ${t.name === p.tier ? 'me' : ''}"><div>${tierBadge(t.name)}<small>${Number(t.min).toLocaleString()}+${unit}</small></div><div>${list.join(' · ')}</div></div>`;
-    }).join('') + `<p class="muted small" style="margin-top:6px">Free bets can only be bet, not withdrawn. If one wins, the winnings are yours.</p>`;
+      return `<div class="perk ${'t' + Math.min(3, i)} ${t.name === p.tier ? 'me' : ''}"><div>${tierBadge(t.name)}<small>${t.pct}%+ of supply</small></div><div>${list.join(' · ')}</div></div>`;
+    }).join('') + `<p class="muted small" style="margin-top:6px">You need at least ${cfg.minHoldPct}% of the supply to play. Holdings are checked again before every round. Free bets can only be bet, not withdrawn. If one wins, the winnings are yours.</p>`;
   }
 
   function renderHolder() {

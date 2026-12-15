@@ -9,6 +9,8 @@ sed -e 's#/socket.io/socket.io.js#fake-io.js#' -e 's#"/\([a-z]*\.\(css\|js\)\)"#
 sed -e 's#<script src="/socket.io/socket.io.js"></script>#<script src="dealer-shim.js"></script>#' -e 's#"/\([a-z]*\.\(css\|js\)\)"#"\1"#g' public/dealer.html > demo/dist/dealer.html
 cp demo/dealer-shim.js public/studio.jpg demo/dist/
 cp public/risk.js demo/dist/
+mkdir -p demo/dist/vendor && cp public/vendor/qrcode.js demo/dist/vendor/
+sed -i 's#"/vendor/qrcode.js"#"vendor/qrcode.js"#' demo/dist/index.html
 sed -e 's#<script type="module">#<script src="admin-shim.js"></script>\n<script type="module">#' -e 's#<h1>Cashier admin</h1>#<h1>Cashier admin <small style="font-size:12px;color:\#ffd166">preview with sample numbers, nothing is real</small></h1>#' public/admin.html > demo/dist/admin.html
 cp demo/admin-shim.js demo/dist/
 echo "Built demo/dist"

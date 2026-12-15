@@ -17,27 +17,15 @@ async function rpc(method, params) {
 }
 
 /** Whole-token (UI) balance of config.tokenMint held by wallet. Covers SPL Token and Token-2022 accounts. */
-export async function tokenBalance(wallet, mint = config.tokenMint) {
+export async function tokenBalance(wallet, mint = config.tokenMint, maxAgeMs = TTL_MS) {
   if (!mint) return 0;
   const hit = cache.get(wallet);
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.amount;
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit.amount;
   const result = await rpc('getTokenAccountsByOwner', [wallet, { mint }, { encoding: 'jsonParsed', commitment: 'confirmed' }]);
   let amount = 0;
   for (const acc of result.value) amount += Number(acc.account.data.parsed.info.tokenAmount.uiAmount || 0);
   cache.set(wallet, { at: Date.now(), amount });
   return amount;
-}
-
-export async function passesGate(wallet) {
-  if (!config.gateEnabled) return { ok: true, amount: null };
-  if (!wallet) return { ok: false, amount: 0, reason: 'Connect a wallet that holds the token to sit.' };
-  try {
-    const amount = await tokenBalance(wallet);
-    const ok = amount >= config.minTokenBalance;
-    return { ok, amount, reason: ok ? null : `You need at least ${config.minTokenBalance} tokens to sit (you hold ${amount}).` };
-  } catch (e) {
-    return { ok: false, amount: null, reason: 'Could not check your token balance. Try again shortly.' };
-  }
 }
 
 let supplyCache = { at: 0, mint: '', amount: null };

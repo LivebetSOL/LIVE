@@ -13,17 +13,18 @@ import { newKeypair } from '../server/solanaTx.js';
 
 const MINT = 'So11111111111111111111111111111111111111112';
 const tiers = [
-  { name: 'Holder', min: 1, cashbackPct: 0 },
-  { name: 'Silver', min: 100, cashbackPct: 0 },
-  { name: 'Gold', min: 1000, cashbackPct: 10 },
+  { name: 'Holder', pct: 0.1, cashbackPct: 0 },
+  { name: 'Silver', pct: 1, cashbackPct: 0 },
+  { name: 'Gold', pct: 5, cashbackPct: 10 },
 ];
+const SUPPLY = 100_000; // so 1,000 tokens = 1%
 
 function setup(over = {}, balances = {}) {
   const db = openDb(':memory:');
   const ledger = new Ledger(db);
-  const cfg = { ...config, tokenMint: MINT, gateEnabled: true, minTokenBalance: 1, holderTiers: tiers, vipSeats: [3], vipMinTier: 'Gold', ...over };
+  const cfg = { ...config, tokenMint: MINT, gateEnabled: true, minHoldPct: 0.1, holderTiers: tiers, vipSeats: [3], vipMinTier: 'Gold', ...over };
   const auth = new Auth(db, ledger);
-  const players = new Players({ db, ledger, config: cfg, real: cfg.currency === 'SOL', tokenBalance: async (w) => balances[w] ?? 0, tokenSupply: async () => null });
+  const players = new Players({ db, ledger, config: cfg, real: cfg.currency === 'SOL', tokenBalance: async (w) => balances[w] ?? 0, tokenSupply: async () => SUPPLY });
   return { db, ledger, cfg, auth, players };
 }
 
@@ -50,7 +51,7 @@ test('login is slowed down after repeated wrong passwords', () => {
 
 test('guests cannot play; wallet users are checked for the token and get a tier', async () => {
   const w = newKeypair().publicKey;
-  const { db, auth, players } = setup({}, { [w]: 150 });
+  const { db, auth, players } = setup({}, { [w]: 1500 });
   const g = auth.guest('Watcher').user;
   assert.equal((await players.holder(g)).ok, false);
   db.prepare('INSERT INTO users (name, wallet, created_at) VALUES (?, ?, ?)').run('W', w, Date.now());
@@ -62,7 +63,7 @@ test('guests cannot play; wallet users are checked for the token and get a tier'
   db.prepare('INSERT INTO users (name, wallet, created_at) VALUES (?, ?, ?)').run('E', empty, Date.now());
   const e = await players.holder(db.prepare('SELECT * FROM users WHERE wallet = ?').get(empty));
   assert.equal(e.ok, false);
-  assert.match(e.reason, /at least 1 tokens/);
+  assert.match(e.reason, /at least 0.1% of the token supply/);
 });
 
 function solSetup(balances) {
@@ -70,68 +71,82 @@ function solSetup(balances) {
   const env = setup({ currency: 'SOL', houseSecretKey: house.secretKey, solanaNetwork: 'devnet' }, balances);
   const compliance = new Compliance({ db: env.db, config: env.cfg });
   const txs = new Map();
+  const bySig = new Map(); // address -> signatures, newest first
+  const chainBal = new Map();
+  const sent = [];
   const rpc = async (m, p) => {
     if (m === 'getLatestBlockhash') return { value: { blockhash: bs58.encode(nacl.randomBytes(32)), lastValidBlockHeight: 1000 } };
     if (m === 'getTransaction') return txs.get(p[0]) || null;
+    if (m === 'getSignaturesForAddress') {
+      const all = bySig.get(p[0]) || [];
+      const stop = p[1].until ? all.indexOf(p[1].until) : -1;
+      return (stop === -1 ? all : all.slice(0, stop)).map((signature) => ({ signature, err: null }));
+    }
+    if (m === 'getBalance') return { value: chainBal.get(p[0]) || 0 };
+    if (m === 'sendTransaction') { sent.push(p[0]); return 'ok'; }
     throw new Error('unexpected ' + m);
   };
   const payments = new Payments({ db: env.db, ledger: env.ledger, compliance, config: env.cfg, rpc });
   payments.onFundingVerified = (id) => env.players.cache.delete(id);
-  // A signed transfer to the house, as getTransaction(jsonParsed) returns it.
-  const send = (source, lamports, memo) => {
+  // A signed transfer, as getTransaction(jsonParsed) returns it.
+  const send = (source, lamports, destination = house.publicKey) => {
     const s = bs58.encode(nacl.randomBytes(64));
-    const instructions = [{ program: 'system', parsed: { type: 'transfer', info: { source, destination: house.publicKey, lamports } } }];
-    if (memo) instructions.push({ program: 'spl-memo', parsed: memo });
-    txs.set(s, { meta: { err: null, innerInstructions: [] }, transaction: { message: { instructions } } });
+    txs.set(s, { meta: { err: null, innerInstructions: [] }, transaction: { message: { instructions: [{ program: 'system', parsed: { type: 'transfer', info: { source, destination, lamports } } }] } } });
+    bySig.set(destination, [s, ...(bySig.get(destination) || [])]);
+    chainBal.set(destination, (chainBal.get(destination) || 0) + lamports);
     return s;
   };
-  return { ...env, compliance, payments, send };
+  return { ...env, compliance, payments, send, house, sent };
 }
 
-test('account: the first deposit through the site links and locks the wallet that sent it', async () => {
+test('account: a deposit to its personal address from any wallet links that wallet, then gets swept', async () => {
   const w = newKeypair().publicKey;
-  const { db, ledger, auth, players, payments, compliance, send } = solSetup({ [w]: 5000 });
+  const { db, ledger, auth, players, payments, compliance, send, house, sent } = solSetup({ [w]: 5000 });
   let acct = auth.register('dep_tester', 'password').user;
   compliance.confirmAge(acct.id);
   assert.match((await players.holder(acct)).reason, /Deposit from the wallet that holds the token to unlock betting/);
-  await assert.rejects(payments.prepareDeposit(acct, 0.2, null, ''), /Phantom/);
-  await payments.prepareDeposit(acct, 0.2, null, w);
-  assert.equal(players.get(acct.id).funding_wallet, null); // nothing is stored until the deposit arrives
-  const nonce = db.prepare('SELECT nonce FROM deposit_intents WHERE user_id = ?').get(acct.id).nonce;
-  const r = await payments.confirmDeposit(acct, send(w, 2e8, `deposit:${acct.id}:${nonce}`));
-  assert.equal(r.status, 'credited');
+  const { address } = payments.depositAddress(acct);
+  assert.equal(payments.depositAddress(acct).address, address); // stable per account
+  assert.notEqual(address, house.publicKey);
+  send(w, 2e8, address); // sent by hand, e.g. after scanning the QR code
+  assert.equal(await payments.scanDepositAddresses(), 1);
   assert.equal(ledger.balance(acct.id, 'SOL'), 2e8);
+  assert.equal(sent.length, 1); // swept to the house wallet
   acct = players.get(acct.id);
   assert.equal(acct.funding_wallet, w);
   const h = await players.holder(acct);
   assert.equal(h.ok, true);
   assert.equal(h.tier, 'Gold');
   assert.equal(players.payoutWallet(acct), w);
-  // Later deposits from that wallet need no code; withdrawals go back to it.
-  assert.equal((await payments.confirmDeposit(acct, send(w, 1e8))).status, 'credited');
-  const wd = payments.requestWithdrawal(acct, 0.05);
+  // The sweep arriving at the house is not a new deposit.
+  const sweepSig = send(address, 2e8 - 5000);
+  assert.equal((await payments._processSignature(sweepSig)).status, 'ignored');
+  // Running the scan again credits nothing twice.
+  assert.equal(await payments.scanDepositAddresses(), 0);
+  assert.equal(ledger.balance(acct.id, 'SOL'), 2e8);
+  // A second deposit from another wallet is still theirs, but the linked wallet stays.
+  const other = newKeypair().publicKey;
+  send(other, 1e8, address);
+  await payments.scanDepositAddresses();
+  assert.equal(ledger.balance(acct.id, 'SOL'), 3e8);
+  assert.equal(players.get(acct.id).funding_wallet, w);
+  const wd = payments.requestWithdrawal(players.get(acct.id), 0.05);
   assert.equal(db.prepare('SELECT wallet FROM withdrawals WHERE id = ?').get(wd.id).wallet, w);
 });
 
-test("account: a transfer without this account's deposit code links nothing", async () => {
-  const mine = newKeypair().publicKey;
-  const attacker = newKeypair().publicKey;
+test("account: Phantom deposits go to the account's own address; a wallet already used elsewhere is not linked", async () => {
+  const taken = newKeypair().publicKey;
   const { db, auth, players, payments, compliance, send } = solSetup({});
-  const victim = auth.register('victim', 'password').user;
-  const other = auth.register('other', 'password').user;
-  compliance.confirmAge(victim.id);
-  await payments.prepareDeposit(victim, 0.1, null, mine);
-  const vNonce = db.prepare('SELECT nonce FROM deposit_intents WHERE user_id = ?').get(victim.id).nonce;
-  // No memo, a made-up code, and the victim's code under another account's id: all unmatched.
-  for (const memo of [null, `deposit:${victim.id}:0123456789abcdef`, `deposit:${other.id}:${vNonce}`]) {
-    const r = await payments._processSignature(send(attacker, 1e7, memo));
-    assert.equal(r.status, 'unmatched');
-  }
-  assert.equal(players.get(victim.id).funding_wallet, null);
-  assert.equal(players.get(other.id).funding_wallet, null);
-  // A wallet that signs in with Phantom cannot be linked to an account.
-  db.prepare('INSERT INTO users (name, wallet, created_at) VALUES (?, ?, ?)').run('W', attacker, Date.now());
-  await assert.rejects(payments.prepareDeposit(victim, 0.1, null, attacker), /already linked/);
+  db.prepare('INSERT INTO users (name, wallet, created_at) VALUES (?, ?, ?)').run('W', taken, Date.now());
+  const acct = auth.register('second', 'password').user;
+  compliance.confirmAge(acct.id);
+  const prep = await payments.prepareDeposit(acct, 0.1, null, taken);
+  assert.equal(prep.house, payments.depositAddress(acct).address);
+  await assert.rejects(payments.prepareDeposit(acct, 0.1, null, ''), /Phantom/);
+  send(taken, 1e8, prep.house);
+  await payments.scanDepositAddresses();
+  assert.equal(players.get(acct.id).funding_wallet, null); // credited, but a sign-in wallet is never linked to an account
+  assert.equal(db.prepare('SELECT status FROM deposits').get().status, 'credited');
 });
 
 test('a linked deposit wallet cannot sign in with Phantom on its own', () => {
@@ -149,7 +164,7 @@ test('holders see their share of the total supply', async () => {
   const w = newKeypair().publicKey;
   const db = openDb(':memory:');
   const ledger = new Ledger(db);
-  const cfg = { ...config, tokenMint: MINT, gateEnabled: true, minTokenBalance: 1, holderTiers: tiers };
+  const cfg = { ...config, tokenMint: MINT, gateEnabled: true, minHoldPct: 0.1, holderTiers: tiers };
   const players = new Players({ db, ledger, config: cfg, real: false, tokenBalance: async () => 8_800_000, tokenSupply: async () => 1_000_000_000 });
   db.prepare('INSERT INTO users (name, wallet, created_at) VALUES (?, ?, ?)').run('W', w, Date.now());
   const u = db.prepare('SELECT * FROM users WHERE wallet = ?').get(w);

@@ -78,7 +78,7 @@
     <!-- Bottom bar -->
     <footer id="bottombar">
       <div class="stats">
-        <div class="stat bal-stat"><i class="wallet-ico"><svg viewBox="0 0 24 24"><path d="M3 7a3 3 0 0 1 3-3h11v3H6a1 1 0 0 0 0 2h14v11H6a3 3 0 0 1-3-3V7zm13 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z" fill="currentColor"/></svg></i><div><label>Your balance</label><b id="balance">–</b><small id="totalLine">Bet <span id="totalBet">0</span> · Round <span id="roundNo">–</span></small></div></div>
+        <div class="stat bal-stat"><i class="wallet-ico"><svg viewBox="0 0 24 24"><path d="M3 7a3 3 0 0 1 3-3h11v3H6a1 1 0 0 0 0 2h14v11H6a3 3 0 0 1-3-3V7zm13 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z" fill="currentColor"/></svg></i><div><label>Your balance</label><b id="balance">–</b><small id="totalLine">Bet <span id="totalBet">0</span> · Round <span id="roundNo">–</span></small></div><button id="balCash" class="ctl cash-mini hidden" title="Deposit or withdraw">Deposit / Withdraw</button></div>
       </div>
       <div id="betControls">
         <button id="undoBtn" class="ctl round" title="Undo last chip"><svg viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4 12h10a6 6 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 -3)"/></svg></button>
@@ -182,6 +182,7 @@
   </div>
 
   <script src="/socket.io/socket.io.js"></script>
+  <script src="/vendor/qrcode.js"></script>
   <script src="/shared.js"></script>
   <script src="/table.js"></script>
   <script src="/wallet.js"></script>

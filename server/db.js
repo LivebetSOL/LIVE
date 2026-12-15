@@ -128,10 +128,10 @@ export function openDb(file = config.dbPath) {
   add('pass_hash', 'TEXT');
   add('funding_wallet', 'TEXT');       // accounts: the wallet their first deposit came from (token is checked here)
   add('funding_verified', 'INTEGER NOT NULL DEFAULT 0'); // always 1 when funding_wallet is set (kept for older databases)
-  // Deposit codes handed to a signed-in player. An account's first deposit must carry one in its memo:
-  // that, plus the sender's signature on the transfer, proves the sending wallet is theirs.
-  db.exec('CREATE TABLE IF NOT EXISTS deposit_intents (nonce TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL)');
   db.exec('UPDATE users SET funding_wallet = NULL WHERE funding_verified = 0'); // drop any unproven wallets from older builds
+  add('deposit_address', 'TEXT');      // accounts: personal deposit address (key derived from the house key)
+  add('deposit_watch_until', 'INTEGER NOT NULL DEFAULT 0'); // scan this address until then (set when the player opens Deposit)
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_deposit_addr ON users(deposit_address)');
   add('avatar', 'TEXT');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_username ON users(username)');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_funding ON users(funding_wallet)');

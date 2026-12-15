@@ -51,10 +51,10 @@
     selectedChip = selectedChip ?? c.chips[1] ?? c.chips[0];
     renderChips();
     setupStream();
-    $('gateNote').textContent = c.gateEnabled
-      ? `Only token holders can play (at least ${Number(c.minTokenBalance).toLocaleString()} tokens). Connect the wallet that holds it, or create an account and deposit from that wallet. Anyone can watch and chat.`
-      : c.demo
-        ? 'Create an account to play. In this preview every account counts as a Gold holder. Guests can watch and chat.'
+    $('gateNote').textContent = c.demo
+      ? `Only token holders can play (at least ${c.minHoldPct}% of the supply). Create an account, then verify you're a holder under Deposit / Withdraw. The preview has a sample deposit button. Guests can watch and chat.`
+      : c.gateEnabled
+        ? `Only token holders can play: at least ${c.minHoldPct}% of the supply. Connect the wallet that holds it, or create an account and deposit from that wallet. Anyone can watch and chat.`
         : 'Connect a wallet or create an account to play. Guests can watch and chat.';
     $('guestBox').style.display = c.allowGuests ? '' : 'none';
     if (c.demo) {
@@ -679,6 +679,7 @@
     if (!s && mine === -1) {
       socket.emit('sit', { seat: i }, (r) => {
         if (!r.ok) toast(r.error, 'lose');
+        if (!r.ok && /^Deposit from the wallet/.test(r.error)) window.BJWallet?.open('deposit');
       });
     } else if (i === mine) addChip();
   }

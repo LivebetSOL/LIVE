@@ -8,12 +8,12 @@ import { handValue, rankOf, cardValue } from '../server/engine.js';
 
 const cfg = {
   brandName: 'LIVEBET', tableName: 'Table One · preview', currency: 'PLAY', playStartingBalance: 1000,
-  minBet: 1, maxBet: 500, chips: [1, 5, 25, 100, 500], allowGuests: true, gateEnabled: false, tokenMint: '',
+  minBet: 1, maxBet: 500, chips: [1, 5, 25, 100, 500], allowGuests: true, gateEnabled: true, tokenMint: '', minHoldPct: 0.1,
   minTokenBalance: 1, autoDeal: true, autoDealDelayMs: 650, bettingSeconds: 12, decisionSeconds: 12, resultSeconds: 5,
   streamWhepUrl: '', streamHlsUrl: '', chatMaxLength: 200, chatCooldownMs: 1500, chatBannedWords: [], dealerPin: '1234',
   tiers: [
-    { name: 'Holder', min: 1, cashbackPct: 0, vipSeat: false }, { name: 'Silver', min: 100000, cashbackPct: 0, vipSeat: false },
-    { name: 'Gold', min: 1000000, cashbackPct: 0, vipSeat: true }, { name: 'Diamond', min: 10000000, cashbackPct: 0, vipSeat: true },
+    { name: 'Holder', pct: 0.1, cashbackPct: 0, vipSeat: false }, { name: 'Silver', pct: 0.25, cashbackPct: 0, vipSeat: false },
+    { name: 'Gold', pct: 0.5, cashbackPct: 0, vipSeat: true }, { name: 'Diamond', pct: 1, cashbackPct: 0, vipSeat: true },
   ],
   vipSeats: [3], vipMinTier: 'Gold',
   avatars: ['🂡', '🃏', '♠️', '♥️', '♦️', '♣️', '🎲', '🔥', '💎', '🚀', '🐺', '🦊', '🐸', '👑', '🌙', '⚡'],
@@ -103,7 +103,7 @@ const chat = new Chat({ db, config: cfg });
 
 function publicConfig() {
   const { dealerPin, ...rest } = cfg;
-  return { ...rest, currency: CURRENCIES.PLAY, demo: true };
+  return { ...rest, currency: CURRENCIES.PLAY, demo: true, payments: { network: 'devnet', minAge: 18, limitIncreaseDelayHours: 24 } };
 }
 
 function newUser(name, guest = true, extra = {}) {
@@ -114,7 +114,23 @@ function newUser(name, guest = true, extra = {}) {
 }
 const newToken = (u) => { const t = 't' + Math.random().toString(36).slice(2); tokens.set(t, u.id); return t; };
 
-// ---- REST stand-ins: accounts and profiles ----
+// ---- REST stand-ins: accounts, profiles and a sample cashier ----
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const fakeAddress = () => Array.from({ length: 44 }, () => B58[Math.floor(Math.random() * 58)]).join('');
+const holderOf = (u) =>
+  u.username && !u.funding_wallet
+    ? { ok: false, amount: null, share: null, tier: null, reason: 'Deposit from the wallet that holds the token to unlock betting. Open Deposit / Withdraw.' }
+    : { ok: true, amount: u.share ? Math.round(u.share * 1e7) : null, share: u.share ?? null, tier: u.tier, reason: null };
+function walletOf(u) {
+  u.deposit_address ||= fakeAddress();
+  return {
+    network: 'devnet', minDeposit: 0.01, minWithdraw: 0.01, withdrawAutoMax: 1, withdrawDailyMax: 10, house: null,
+    depositAddress: u.deposit_address, wallet: u.funding_wallet || null, kind: 'account', fundingVerified: !!u.funding_wallet, payoutWallet: u.funding_wallet || null,
+    balance: u.sol || 0,
+    limits: { ageConfirmed: true, excludedUntil: 0, pending: null, usage: { day: { deposited: 0, lost: 0 } }, deposit_day: null, deposit_week: null, deposit_month: null, loss_day: null, loss_week: null, loss_month: null },
+    deposits: u.deposits || [], withdrawals: u.withdrawals || [],
+  };
+}
 const byName = new Map(); // lower-case username -> { user, password }
 const realFetch = window.fetch.bind(window);
 const reply = (status, body) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }));
@@ -123,7 +139,7 @@ function profileOf(u, own) {
   const p = { id: u.id, name: u.name, avatar: u.avatar || null, kind: u.is_guest ? 'guest' : 'account', joined: u.created_at, tier: u.tier || null, share: u.share ?? null,
     stats: { rounds: st.rounds, hands: st.hands, wins: st.wins, losses: st.losses, pushes: st.pushes, blackjacks: st.blackjacks, winRate: st.hands ? Math.round((st.wins / st.hands) * 100) : 0, biggestWin: st.biggest } };
   if (own) Object.assign(p, { username: u.username, wallet: null, fundingWallet: u.funding_wallet || null, fundingVerified: false,
-    holder: { ok: true, amount: u.share ? Math.round(u.share * 1e7) : null, tier: u.tier, reason: null }, stats: { ...p.stats, wagered: st.wagered, net: st.returned - st.wagered } });
+    holder: holderOf(u), stats: { ...p.stats, wagered: st.wagered, net: st.returned - st.wagered } });
   return p;
 }
 window.fetch = (url, opts = {}) => {
@@ -137,7 +153,7 @@ window.fetch = (url, opts = {}) => {
       if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) throw new Error('Username: 3 to 16 letters, numbers or _.');
       if (String(body.password || '').length < 6) throw new Error('Password needs at least 6 characters.');
       if (byName.has(name.toLowerCase())) throw new Error('That username is taken.');
-      const u = newUser(name, false, { username: name.toLowerCase(), tier: 'Gold', share: 1.2, created_at: Date.now() }); // preview: every account counts as Gold
+      const u = newUser(name, false, { username: name.toLowerCase(), tier: null, share: null, created_at: Date.now() }); // verified by the preview's sample deposit
       byName.set(name.toLowerCase(), { user: u, password: body.password });
       return reply(200, { token: newToken(u), user: { id: u.id, name: u.name } });
     }
@@ -159,6 +175,25 @@ window.fetch = (url, opts = {}) => {
       return reply(200, profileOf(me, true));
     }
     if (path === '/api/profile') return reply(200, profileOf(me, true));
+    // Sample cashier (the real one runs on your server with SOL on devnet or mainnet).
+    if (path === '/api/wallet') return reply(200, walletOf(me));
+    if (path === '/api/demo/deposit') {
+      me.sol = (me.sol || 0) + 25e7;
+      me.deposits = [{ signature: null, lamports: 25e7, status: 'credited', created_at: Date.now() }, ...(me.deposits || [])];
+      if (!me.funding_wallet) Object.assign(me, { funding_wallet: fakeAddress(), tier: 'Gold', share: 0.62 });
+      toUser(me.id, 'event', { type: 'holder', ...holderOf(me) });
+      return reply(200, { ok: true });
+    }
+    if (path === '/api/deposit/prepare') throw new Error('Phantom deposits work on your own server. In the preview, use the sample deposit button.');
+    if (path === '/api/withdraw') {
+      if (!me.funding_wallet) throw new Error('Withdrawals go back to the wallet you deposit from. Make a deposit first.');
+      const l = Math.round(Number(body.amount) * 1e9);
+      if (!(l > 0) || l > (me.sol || 0)) throw new Error('Not enough balance.');
+      me.sol -= l;
+      me.withdrawals = [{ id: 1, lamports: l, status: 'queued', signature: null, created_at: Date.now() }, ...(me.withdrawals || [])];
+      return reply(200, { status: 'queued', lamports: l });
+    }
+    if (['/api/limits', '/api/break', '/api/confirm-age'].includes(path)) return reply(200, { ok: true, until: Date.now() });
     throw new Error('Not available in the preview.');
   } catch (e) {
     return reply(e.status || 400, { error: e.message });
@@ -192,7 +227,7 @@ function handle(sock, ev, p, ack) {
         if (!u) throw new Error('Session expired.');
         sock.user = u;
         sock._deliver('actions', table.availableActions(u.id));
-        if (!u.is_guest) sock._deliver('event', { type: 'holder', ok: true, amount: null, tier: u.tier, wallet: null });
+        if (!u.is_guest) sock._deliver('event', { type: 'holder', ...holderOf(u) });
         return ack({ ok: true, ...me() });
       }
       case 'guest': {
@@ -203,6 +238,7 @@ function handle(sock, ev, p, ack) {
       }
       case 'sit': {
         mayPlay();
+        if (!holderOf(sock.user).ok) throw new Error(holderOf(sock.user).reason);
         if (cfg.vipSeats.includes(Number(p.seat)) && !['Gold', 'Diamond'].includes(sock.user.tier)) throw new Error('That is the VIP seat, for Gold holders and up.');
         table.sit(sock.user, Number(p.seat));
         scheduleDrop(sock.user);

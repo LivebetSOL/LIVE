@@ -43,26 +43,63 @@ export class Players {
     return u.wallet || (u.funding_verified ? u.funding_wallet : null);
   }
 
-  tierFor(amount) {
+  /** Holding rules: minimum % of supply to play, and tiers by % of supply. Saved from /admin. */
+  rules() {
+    const raw = this.db.prepare("SELECT v FROM kv WHERE k = 'holding'").get()?.v;
+    const saved = raw ? JSON.parse(raw) : {};
+    return { minPct: saved.minPct ?? this.cfg.minHoldPct, tiers: saved.tiers ?? this.cfg.holderTiers };
+  }
+
+  saveRules(b) {
+    const cur = this.rules();
+    const out = { ...cur };
+    if (b.minPct !== undefined) {
+      const v = Number(b.minPct);
+      if (!(v >= 0 && v <= 100)) throw new Error('Minimum hold must be between 0 and 100%.');
+      out.minPct = v;
+    }
+    if (b.tiers !== undefined) {
+      if (!Array.isArray(b.tiers) || !b.tiers.length || b.tiers.length > 6) throw new Error('Give 1 to 6 tiers.');
+      out.tiers = b.tiers.map((t) => {
+        const name = String(t.name || '').replace(/[^\p{L}\p{N} ]/gu, '').trim().slice(0, 14);
+        const pct = Number(t.pct);
+        const cashbackPct = Number(t.cashbackPct || 0);
+        if (!name) throw new Error('Every tier needs a name.');
+        if (!(pct >= 0 && pct <= 100)) throw new Error(`${name}: % of supply must be 0 to 100.`);
+        if (!(cashbackPct >= 0 && cashbackPct <= 50)) throw new Error(`${name}: cashback must be 0 to 50%.`);
+        return { name, pct, cashbackPct };
+      }).sort((a, b) => a.pct - b.pct);
+      if (new Set(out.tiers.map((t) => t.name)).size !== out.tiers.length) throw new Error('Tier names must be different.');
+    }
+    this.db.prepare("INSERT INTO kv (k, v) VALUES ('holding', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(JSON.stringify(out));
+    this.cache.clear();
+    return out;
+  }
+
+  tiers() {
+    return this.rules().tiers;
+  }
+
+  tierFor(share) {
     let tier = null;
-    for (const t of this.cfg.holderTiers) if (amount >= t.min) tier = t;
+    for (const t of this.tiers()) if (share >= t.pct) tier = t;
     return tier;
   }
 
   tierRank(name) {
-    return this.cfg.holderTiers.findIndex((t) => t.name === name);
+    return this.tiers().findIndex((t) => t.name === name);
   }
 
   /** { wallet, amount, tier, ok, reason }. Cached for a minute per player. */
-  async holder(u, { fresh = false } = {}) {
+  async holder(u, { fresh = false, maxAgeMs = 60_000 } = {}) {
     const hit = this.cache.get(u.id);
-    if (!fresh && hit && Date.now() - hit.at < 60_000 && hit.wallet === this.holderWallet(u)) return hit.info;
-    const info = await this._holder(u);
+    if (!fresh && hit && Date.now() - hit.at < maxAgeMs && hit.wallet === this.holderWallet(u)) return hit.info;
+    const info = await this._holder(u, fresh ? 0 : maxAgeMs);
     this.cache.set(u.id, { at: Date.now(), wallet: this.holderWallet(u), info });
     return info;
   }
 
-  async _holder(u) {
+  async _holder(u, maxAgeMs = 60_000) {
     if (this.kind(u) === 'guest') return { ok: false, amount: 0, tier: null, wallet: null, reason: 'Guests can watch and chat. Sign in or create an account to play.' };
     const wallet = this.holderWallet(u);
     if (!this.cfg.tokenMint) return { ok: !this.cfg.gateEnabled, amount: null, tier: null, wallet, reason: this.cfg.gateEnabled ? 'The token is not set up yet.' : null };
@@ -73,14 +110,16 @@ export class Players {
       return { ok: !this.cfg.gateEnabled, amount: 0, tier: null, wallet: null, reason: this.cfg.gateEnabled ? reason : null };
     }
     try {
-      const amount = await this.tokenBalance(wallet);
-      const tier = this.tierFor(amount);
-      const supply = await this.tokenSupply().catch(() => null);
-      const share = supply ? (amount / supply) * 100 : null; // % of total supply
-      const ok = !this.cfg.gateEnabled || amount >= this.cfg.minTokenBalance;
-      return { ok, amount, share, tier: tier?.name || null, wallet, reason: ok ? null : `You need at least ${this.cfg.minTokenBalance.toLocaleString()} tokens to play (that wallet holds ${amount.toLocaleString()}).` };
+      const amount = await this.tokenBalance(wallet, undefined, maxAgeMs);
+      const supply = await this.tokenSupply();
+      if (!supply) throw new Error('no supply');
+      const share = (amount / supply) * 100; // % of total supply
+      const tier = this.tierFor(share);
+      const { minPct } = this.rules();
+      const ok = !this.cfg.gateEnabled || share >= minPct;
+      return { ok, amount, share, tier: tier?.name || null, wallet, reason: ok ? null : `You need at least ${minPct}% of the token supply to play (that wallet holds ${pctText(share)}).` };
     } catch {
-      return { ok: false, amount: null, tier: null, wallet, reason: 'Could not check your token balance. Try again shortly.' };
+      return { ok: false, amount: null, share: null, tier: null, wallet, reason: 'Could not check your token balance. Try again shortly.' };
     }
   }
 
@@ -123,7 +162,7 @@ export class Players {
       )
       .run(userId, currency, hands.length, wins, count('lose') + count('bust'), count('push'), count('blackjack'), staked, paid, Math.max(0, paid - staked), Date.now());
     // Holder perk: cashback on a losing round, if the tier has one.
-    const tier = this.cfg.holderTiers.find((t) => t.name === tierName);
+    const tier = this.tiers().find((t) => t.name === tierName);
     const loss = staked - paid;
     if (!tier?.cashbackPct || loss <= 0) return 0;
     const back = Math.floor((loss * tier.cashbackPct) / 100);
@@ -177,9 +216,9 @@ export class Players {
 
   perks() {
     const vip = this.cfg.vipSeats.length ? this.cfg.vipMinTier : null;
-    return this.cfg.holderTiers.map((t) => ({
+    return this.tiers().map((t) => ({
       name: t.name,
-      min: t.min,
+      pct: t.pct,
       cashbackPct: t.cashbackPct,
       vipSeat: !!vip && this.tierRank(t.name) >= this.tierRank(vip),
     }));
@@ -191,3 +230,5 @@ export class Players {
     return need === -1 || (tierName != null && this.tierRank(tierName) >= need);
   }
 }
+
+const pctText = (x) => (x < 0.001 ? '<0.001%' : +x.toFixed(3) + '%');

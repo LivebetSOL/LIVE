@@ -38,6 +38,7 @@
     return { min: Math.min(0.01 * SOL, max), max, exposureCap: Math.floor((effective * settings.exposurePct) / 100), bankroll, effective };
   }
 
+  const holding = { minPct: 0.1, tiers: [{ name: 'Holder', pct: 0.1, cashbackPct: 0 }, { name: 'Silver', pct: 0.25, cashbackPct: 0 }, { name: 'Gold', pct: 0.5, cashbackPct: 0 }, { name: 'Diamond', pct: 1, cashbackPct: 0 }] };
   const drops = {
     settings: { enabled: true, amountUsd: 5, everyMinutes: 30, dailyBudgetUsd: 50, minTier: '' },
     tiers: ['Holder', 'Silver', 'Gold', 'Diamond'], currency: 'SOL', droppedToday: 0, budgetMinor: 0, outstanding: 0,
@@ -57,6 +58,10 @@
     if (u.endsWith('/api/admin/bankroll')) {
       if (opts.method === 'POST') for (const k of Object.keys(settings)) if (k in body && Number.isFinite(+body[k])) settings[k] = +body[k];
       return ok({ settings, houseBalance, owed: owed(), inflowPerHour: inflow(), solUsd: price, priceLive: true, limits: limits(), error: null, sweeps, sweeper: 'CreatorWa11etDemo111111111111111111111111111' });
+    }
+    if (u.endsWith('/api/admin/holding')) {
+      if (opts.method === 'POST') Object.assign(holding, body);
+      return ok(holding);
     }
     if (u.includes('/api/admin/drops')) {
       if (u.endsWith('/now')) {

@@ -76,6 +76,12 @@ export function keypairFromSecret(secret) {
   return { publicKey: bs58.encode(kp.publicKey), secretKey: kp.secretKey };
 }
 
+/** Keypair from a 32-byte seed (used for per-player deposit addresses). */
+export function keypairFromSeed(seed) {
+  const kp = nacl.sign.keyPair.fromSeed(Uint8Array.from(seed));
+  return { publicKey: bs58.encode(kp.publicKey), secretKey: kp.secretKey };
+}
+
 export function newKeypair() {
   const kp = nacl.sign.keyPair();
   return { publicKey: bs58.encode(kp.publicKey), secretKey: bs58.encode(kp.secretKey) };

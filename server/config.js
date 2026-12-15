@@ -43,9 +43,10 @@ export const config = {
   allowGuests: bool(env.ALLOW_GUESTS, true), // false hides the guest option (watching needs no sign-in)
   tokenMint: env.TOKEN_MINT || '', // Pump.fun or Meteora mint address
   gateEnabled: bool(env.GATE_ENABLED, !!env.TOKEN_MINT), // require holding TOKEN_MINT to sit or bet (on once a mint is set)
-  minTokenBalance: num(env.MIN_TOKEN_BALANCE, 1), // in whole tokens (UI amount)
-  // Holder tiers: Name:minTokens:cashbackPercent, lowest first. Cashback pays back that % of a round's net loss.
-  holderTiers: parseTiers(env.HOLDER_TIERS || 'Holder:1:0,Silver:100000:0,Gold:1000000:0,Diamond:10000000:0'),
+  minHoldPct: num(env.MIN_HOLD_PCT, 0.1), // % of total supply a player must hold to play (editable on /admin)
+  // Holder tiers: Name:minPercentOfSupply:cashbackPercent, lowest first (editable on /admin).
+  // Cashback pays back that % of a losing round.
+  holderTiers: parseTiers(env.HOLDER_TIERS || 'Holder:0.1:0,Silver:0.25:0,Gold:0.5:0,Diamond:1:0'),
   vipSeats: (env.VIP_SEATS ?? '3').split(',').filter((x) => x !== '').map(Number), // seats only for VIP tiers (0-6, 3 = middle)
   vipMinTier: env.VIP_MIN_TIER || 'Gold',
   solanaRpcUrl: env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
@@ -103,6 +104,6 @@ config.paymentsRpcUrl ||= RPC_BY_NETWORK[config.solanaNetwork] || RPC_BY_NETWORK
 function parseTiers(s) {
   return s.split(',').map((t) => {
     const [name, min, cashback] = t.split(':');
-    return { name: name.trim(), min: Number(min) || 0, cashbackPct: Math.min(50, Math.max(0, Number(cashback) || 0)) };
-  }).filter((t) => t.name).sort((a, b) => a.min - b.min);
+    return { name: name.trim(), pct: Number(min) || 0, cashbackPct: Math.min(50, Math.max(0, Number(cashback) || 0)) };
+  }).filter((t) => t.name).sort((a, b) => a.pct - b.pct);
 }

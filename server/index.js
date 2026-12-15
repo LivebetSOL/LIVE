@@ -57,7 +57,13 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
     onEvent: (userId, ev) => {
       for (const s of socketsByUser.get(userId) || []) s.emit('event', ev);
     },
-    guard: real ? (userId, extra) => compliance.checkStake(userId, extra, countryByUser.get(userId)) : null,
+    guard: (userId, extra) => {
+      // Token gate: refuse new stakes from anyone whose last check failed (e.g. they sold).
+      const h = players.cache.get(userId)?.info;
+      if (cfg.gateEnabled && h && !h.ok) throw new Error(h.reason || 'You no longer hold enough tokens to play.');
+      if (real) compliance.checkStake(userId, extra, countryByUser.get(userId));
+    },
+    onRoundStart: (roundId) => recheckHolders(roundId),
     limitsProvider: dynamic ? () => bankroll.limits() : null,
     onSettled: (list, roundId) => {
       for (const { userId, hands } of list) {
@@ -74,6 +80,25 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
     const balance = ledger.balance(userId, cfg.currency);
     const bonus = ledger.balance(userId, bonusOf(cfg.currency));
     for (const s of socketsByUser.get(userId) || []) s.emit('event', { type: 'balance', balance, bonus });
+  }
+
+  // Before every round: check each seated player still holds the token (balances older than 30 s are
+  // fetched again, so the RPC sees at most one call per seat per round). Anyone who sold stands up.
+  async function recheckHolders(roundId) {
+    if (!cfg.gateEnabled) return;
+    for (const seat of [...table.seats]) {
+      if (!seat || seat.leaving) continue;
+      const u = players.get(seat.userId);
+      if (!u) continue;
+      const h = await players.holder(u, { maxAgeMs: 30_000 }).catch(() => null);
+      if (!h || h.ok || h.amount === null) continue; // a failed RPC call never stands anyone up
+      if (table.roundId !== roundId || table.phase !== 'BETTING' || table.seats[table.seatOf(u.id)] !== seat) continue;
+      table.leave(u.id);
+      for (const s of socketsByUser.get(u.id) || []) {
+        s.emit('event', { type: 'holder', ...h });
+        s.emit('event', { type: 'toast', text: 'You no longer hold enough tokens, so you left the table. Buy back in to play again.' });
+      }
+    }
   }
 
   const drops = new Drops({
@@ -122,7 +147,7 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
       allowGuests: cfg.allowGuests,
       gateEnabled: cfg.gateEnabled,
       tokenMint: cfg.tokenMint,
-      minTokenBalance: cfg.minTokenBalance,
+      minHoldPct: players.rules().minPct,
       tiers: players.perks(),
       vipSeats: cfg.vipSeats,
       vipMinTier: cfg.vipSeats.length ? cfg.vipMinTier : null,
@@ -230,7 +255,8 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
 
   app.get('/api/wallet', api((req) => {
     const u = sessionUser(req);
-    return { ...payments.info(), wallet: u.wallet || (u.funding_verified ? u.funding_wallet : null), kind: players.kind(u), fundingVerified: !!u.funding_verified, payoutWallet: players.payoutWallet(u), balance: ledger.balance(u.id, cfg.currency), limits: compliance.limits(u.id), ...payments.history(u.id) };
+    const dep = !u.wallet && payments.enabled ? payments.depositAddress(u) : null;
+    return { ...payments.info(), depositAddress: dep?.address || null, wallet: u.wallet || (u.funding_verified ? u.funding_wallet : null), kind: players.kind(u), fundingVerified: !!u.funding_verified, payoutWallet: players.payoutWallet(u), balance: ledger.balance(u.id, cfg.currency), limits: compliance.limits(u.id), ...payments.history(u.id) };
   }));
   app.post('/api/deposit/prepare', api((req, b) => {
     const u = sessionUser(req);
@@ -278,6 +304,13 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
 
   app.get('/api/admin/bankroll', api((req) => (admin(req), { ...bankroll.status(), sweeps: sweeper.list(), sweeper: sweeper.enabled ? sweeper.creator.publicKey : null })));
   app.post('/api/admin/bankroll', api((req, b) => (admin(req), bankroll.saveSettings(b))));
+  app.get('/api/admin/holding', api((req) => (admin(req), players.rules())));
+  app.post('/api/admin/holding', api((req, b) => {
+    admin(req);
+    const r = players.saveRules(b);
+    io.emit('config', publicConfig());
+    return r;
+  }));
   app.get('/api/admin/drops', api((req) => (admin(req), drops.status())));
   app.post('/api/admin/drops', api((req, b) => (admin(req), drops.saveSettings(b))));
   app.post('/api/admin/drops/now', api((req) => (admin(req), { result: drops.dropNow(), ...drops.status() })));
@@ -292,7 +325,10 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
     t.unref();
   }
   if (real && payments.enabled && !rpc) {
-    const scan = setInterval(() => payments.scan().catch((e) => console.warn('deposit scan:', e.message)), cfg.depositScanSeconds * 1000);
+    const scan = setInterval(() => {
+      payments.scan().catch((e) => console.warn('deposit scan:', e.message));
+      payments.scanDepositAddresses().catch((e) => console.warn('deposit address scan:', e.message));
+    }, cfg.depositScanSeconds * 1000);
     const pay = setInterval(() => payments.processWithdrawals().catch((e) => console.warn('withdrawals:', e.message)), 20_000);
     scan.unref();
     pay.unref();

@@ -36,7 +36,7 @@ export class Drops {
     }
     if (out.everyMinutes < 1) throw new Error('Drops can be at most once a minute.');
     if (b.minTier !== undefined) {
-      if (b.minTier && !this.cfg.holderTiers.some((t) => t.name === b.minTier)) throw new Error('No such tier.');
+      if (b.minTier && !this.players.tiers().some((t) => t.name === b.minTier)) throw new Error('No such tier.');
       out.minTier = b.minTier || '';
     }
     this.db.prepare("INSERT INTO kv (k, v) VALUES ('drops', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(JSON.stringify(out));
@@ -118,7 +118,7 @@ export class Drops {
     const s = this.settings();
     return {
       settings: s,
-      tiers: this.cfg.holderTiers.map((t) => t.name),
+      tiers: this.players.tiers().map((t) => t.name),
       currency: this.cfg.currency,
       droppedToday: this.droppedSince(this.now() - 86_400_000),
       budgetMinor: this.amountMinor(s.dailyBudgetUsd),

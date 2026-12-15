@@ -11,11 +11,12 @@
 // is refunded only after its blockhash has expired, so a payout can never be sent twice.
 import crypto from 'node:crypto';
 import bs58 from 'bs58';
-import { transferMessage, serializeTx, signMessage, keypairFromSecret, LAMPORTS_PER_SOL } from './solanaTx.js';
+import { transferMessage, serializeTx, signMessage, keypairFromSecret, keypairFromSeed, LAMPORTS_PER_SOL } from './solanaTx.js';
 import { InsufficientFunds } from './ledger.js';
 import { isWallet } from './auth.js';
 
 const FEE_LAMPORTS = 10_000;
+const SWEEP_FEE = 5_000; // one signature
 const DAY = 86_400_000;
 
 export function makeRpc(url) {
@@ -65,33 +66,82 @@ export class Payments {
     if (!user?.wallet && !user?.username) throw new Error('Sign in first.');
   }
 
-  /** Where a player's deposits come from: the sign-in wallet, or an account's proven deposit wallet. */
-  _source(user) {
-    return user.wallet || (user.funding_verified ? user.funding_wallet : null);
-  }
-
   // ---------- deposits ----------
   /** Unsigned transfer for the player's wallet to sign and send (Phantom signAndSendTransaction). */
   async prepareDeposit(user, sol, country, from) {
     this._need(user);
-    // An account's first deposit comes from whatever wallet the player opens in Phantom. Nothing is
-    // stored about that wallet until the signed transfer arrives with this account's deposit code.
-    let source = this._source(user);
-    if (!source) {
-      if (!isWallet(from)) throw new Error('Open the wallet that holds the token in Phantom first.');
-      if (this.db.prepare('SELECT 1 FROM users WHERE wallet = ? OR funding_wallet = ?').get(from, from)) throw new Error('That wallet is already linked to another player.');
-      source = from;
-    }
+    // Sign-in wallets pay the house wallet directly. Username accounts pay their own deposit address,
+    // so a deposit from any wallet (Phantom here, or sent by hand) is theirs.
+    const source = user.wallet || (isWallet(from) ? from : null);
+    if (!source) throw new Error('Open your wallet in Phantom first.');
+    const to = user.wallet ? this.house.publicKey : this.depositAddress(user).address;
     const lamports = toLamports(sol);
     if (!(lamports >= toLamports(this.cfg.minDeposit))) throw new Error(`Minimum deposit is ${this.cfg.minDeposit} SOL.`);
     this.compliance.checkDeposit(user.id, lamports, country);
     const { value } = await this.rpc('getLatestBlockhash', [{ commitment: 'finalized' }]);
-    const nonce = crypto.randomBytes(8).toString('hex');
-    this.db.prepare('DELETE FROM deposit_intents WHERE created_at < ?').run(this.now() - 7 * DAY);
-    this.db.prepare('INSERT INTO deposit_intents (nonce, user_id, created_at) VALUES (?, ?, ?)').run(nonce, user.id, this.now());
-    const memo = `deposit:${user.id}:${nonce}`;
-    const msg = transferMessage({ from: source, to: this.house.publicKey, lamports, blockhash: value.blockhash, memo });
-    return { transaction: bs58.encode(serializeTx(msg)), lamports, house: this.house.publicKey, network: this.cfg.solanaNetwork };
+    const msg = transferMessage({ from: source, to, lamports, blockhash: value.blockhash, memo: `deposit:${user.id}` });
+    return { transaction: bs58.encode(serializeTx(msg)), lamports, house: to, network: this.cfg.solanaNetwork };
+  }
+
+  // ---------- personal deposit addresses (username accounts) ----------
+  _depositKey(userId) {
+    const seed = crypto.createHmac('sha256', Buffer.from(this.house.secretKey)).update('deposit-address:' + userId).digest();
+    return keypairFromSeed(seed);
+  }
+
+  /** The account's own deposit address. Watching starts (again) for 24 hours. */
+  depositAddress(user) {
+    this._need(user);
+    if (user.wallet) throw new Error('Wallet sign-ins deposit with Phantom.');
+    const address = this._depositKey(user.id).publicKey;
+    this.db.prepare('UPDATE users SET deposit_address = ?, deposit_watch_until = ? WHERE id = ?').run(address, this.now() + DAY, user.id);
+    return { address, linkedWallet: user.funding_verified ? user.funding_wallet : null };
+  }
+
+  /** Pick up transfers to the deposit addresses players are watching, then move the SOL to the house. */
+  scanDepositAddresses() {
+    return this._exclusive(async () => {
+      if (!this.house) return 0;
+      const rows = this.db.prepare('SELECT id, deposit_address FROM users WHERE deposit_address IS NOT NULL AND deposit_watch_until > ?').all(this.now());
+      let n = 0;
+      for (const u of rows) {
+        const key = 'dcur:' + u.deposit_address;
+        const cursor = this.db.prepare('SELECT v FROM kv WHERE k = ?').get(key)?.v;
+        const opts = { limit: 50, commitment: this.cfg.depositCommitment };
+        if (cursor) opts.until = cursor;
+        const sigs = await this.rpc('getSignaturesForAddress', [u.deposit_address, opts]);
+        for (const s of [...sigs].reverse()) {
+          if (!s.err) {
+            const r = await this._processSignature(s.signature);
+            if (r.status === 'pending') break;
+            if (r.status === 'credited' && !r.seen) n++;
+          }
+          this.db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(key, s.signature);
+        }
+        try {
+          await this._sweepDeposit(u.id, u.deposit_address);
+        } catch (e) {
+          console.warn('deposit sweep:', e.message);
+        }
+      }
+      return n;
+    });
+  }
+
+  /** Move everything in a deposit address to the house wallet (the address pays the network fee). */
+  async _sweepDeposit(userId, address) {
+    this.sweptAt ??= new Map();
+    if (this.now() - (this.sweptAt.get(address) || 0) < 60_000) return null; // wait for the last sweep to land
+    const { value: bal } = await this.rpc('getBalance', [address, { commitment: 'confirmed' }]);
+    if (!(bal > SWEEP_FEE)) return null;
+    const kp = this._depositKey(userId);
+    if (kp.publicKey !== address) return null;
+    const { value: bh } = await this.rpc('getLatestBlockhash', [{ commitment: 'finalized' }]);
+    const msg = transferMessage({ from: address, to: this.house.publicKey, lamports: bal - SWEEP_FEE, blockhash: bh.blockhash });
+    const tx = serializeTx(msg, signMessage(msg, kp.secretKey));
+    this.sweptAt.set(address, this.now());
+    await this.rpc('sendTransaction', [Buffer.from(tx).toString('base64'), { encoding: 'base64' }]);
+    return bal - SWEEP_FEE;
   }
 
   /** The browser reports the signature after Phantom sent it. Waits up to ~60 s for it to settle. */
@@ -112,34 +162,35 @@ export class Payments {
   /** Verify one transaction and credit it if it pays the house. Idempotent per signature. */
   async _processSignature(signature) {
     const seen = this.db.prepare('SELECT * FROM deposits WHERE signature = ?').get(signature);
-    if (seen) return { status: seen.status, userId: seen.user_id, lamports: seen.lamports };
+    if (seen) return { status: seen.status, userId: seen.user_id, lamports: seen.lamports, seen: true };
     const tx = await this.rpc('getTransaction', [signature, { encoding: 'jsonParsed', commitment: this.cfg.depositCommitment, maxSupportedTransactionVersion: 0 }]);
     if (!tx) return { status: 'pending' };
     if (tx.meta?.err) return { status: 'failed' };
     const ixs = [...(tx.transaction?.message?.instructions || []), ...(tx.meta?.innerInstructions || []).flatMap((x) => x.instructions)];
+    const transfers = ixs.filter((ix) => ix.program === 'system' && ix.parsed?.type === 'transfer').map((ix) => ix.parsed.info);
+    const ownerOf = (addr) => this.db.prepare('SELECT * FROM users WHERE deposit_address = ?').get(addr);
+    // 1. Paid to the house: matched by the sending wallet. Sweeps from deposit addresses are not deposits.
     const bySource = new Map();
-    for (const ix of ixs) {
-      const p = ix.parsed;
-      if (ix.program !== 'system' || !p || p.type !== 'transfer' || p.info.destination !== this.house.publicKey) continue;
-      if (this.ignoreSources.has(p.info.source)) continue;
-      bySource.set(p.info.source, (bySource.get(p.info.source) || 0) + Number(p.info.lamports));
+    for (const t of transfers) {
+      if (t.destination !== this.house.publicKey || this.ignoreSources.has(t.source) || ownerOf(t.source)) continue;
+      bySource.set(t.source, (bySource.get(t.source) || 0) + Number(t.lamports));
     }
-    if (bySource.size === 0) return { status: 'ignored' }; // e.g. the house's own payout
-    const [[wallet, lamports]] = [...bySource];
     let user = null;
     let bind = false;
-    if (bySource.size === 1) {
-      user = this.db.prepare('SELECT * FROM users WHERE wallet = ? OR (funding_wallet = ? AND funding_verified = 1)').get(wallet, wallet) || null;
-      if (!user) {
-        // An account's first deposit: the memo must carry a deposit code we gave that account.
-        const m = memoOf(ixs).match(/^deposit:(\d+):([0-9a-f]{16})$/);
-        const intent = m && this.db.prepare('SELECT * FROM deposit_intents WHERE nonce = ? AND user_id = ?').get(m[2], Number(m[1]));
-        const acct = intent && this.db.prepare('SELECT * FROM users WHERE id = ?').get(intent.user_id);
-        if (acct && acct.username && !acct.wallet && !acct.funding_wallet) {
-          user = acct;
-          bind = true;
-        }
-      }
+    let wallet;
+    let lamports;
+    if (bySource.size) {
+      [[wallet, lamports]] = [...bySource];
+      if (bySource.size === 1) user = this.db.prepare('SELECT * FROM users WHERE wallet = ? OR (funding_wallet = ? AND funding_verified = 1)').get(wallet, wallet) || null;
+    } else {
+      // 2. Paid to an account's personal deposit address: it is theirs, whichever wallet sent it.
+      const toAddr = transfers.find((t) => t.source !== this.house.publicKey && ownerOf(t.destination));
+      if (!toAddr) return { status: 'ignored' }; // e.g. the house's own payout, or a sweep
+      user = ownerOf(toAddr.destination);
+      wallet = toAddr.source;
+      lamports = transfers.filter((t) => t.destination === toAddr.destination && t.source === wallet).reduce((a, t) => a + Number(t.lamports), 0);
+      // The first wallet that pays in becomes the account's holder wallet, unless another player has it.
+      if (!user.funding_wallet && !this.db.prepare('SELECT 1 FROM users WHERE wallet = ? OR funding_wallet = ?').get(wallet, wallet)) bind = true;
     }
     const status = user ? 'credited' : 'unmatched';
     try {
@@ -322,8 +373,3 @@ export function isSignature(s) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref?.());
 
-/** Text of the first memo instruction in a parsed transaction, or ''. */
-function memoOf(ixs) {
-  for (const ix of ixs) if (ix.program === 'spl-memo' && typeof ix.parsed === 'string') return ix.parsed;
-  return '';
-}
