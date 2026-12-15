@@ -332,6 +332,7 @@ export function createServer(cfg = config, { rpc, fetchPrice, tokenBalance, toke
     const pay = setInterval(() => payments.processWithdrawals().catch((e) => console.warn('withdrawals:', e.message)), 20_000);
     scan.unref();
     pay.unref();
+    if (payments.split) setInterval(() => payments.settle().catch((e) => console.warn('settle:', e.message)), cfg.settleMinutes * 60_000).unref();
   }
 
   app.get('/api/rounds', (_req, res) => {
@@ -516,6 +517,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (CURRENCIES[config.currency]?.real) {
       console.log(`  SOL cashier on ${config.solanaNetwork}. Admin: http://localhost:${config.port}/admin`);
       if (!config.houseSecretKey) console.log('  WARNING: HOUSE_SECRET_KEY is empty, deposits and withdrawals are off. Run: npm run house');
+      else if (!config.playerFundsSecretKey) console.log('  WARNING: PLAYER_FUNDS_SECRET_KEY is empty, so player money and the house bankroll share one wallet. Run: npm run house');
       if (!config.adminToken) console.log('  WARNING: ADMIN_TOKEN is empty, the admin page is off.');
     }
   });

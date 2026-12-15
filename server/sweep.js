@@ -17,7 +17,7 @@ export class Sweeper {
     this.claimers = claimers; // async (creatorKeypair, rpc) => void, run before each sweep
     this.now = now;
     this.creator = keypairFromSecret(config.creatorSecretKey);
-    if (this.creator && payments.house && this.creator.publicKey === payments.house.publicKey) throw new Error('CREATOR_SECRET_KEY must be a different wallet from the house wallet.');
+    if (this.creator && payments.house && [payments.house.publicKey, payments.funds.publicKey].includes(this.creator.publicKey)) throw new Error('CREATOR_SECRET_KEY must be a different wallet from the house and player-funds wallets.');
   }
 
   get enabled() {

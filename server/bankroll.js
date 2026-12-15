@@ -58,6 +58,7 @@ export class Bankroll {
     try {
       const { value } = await this.payments.rpc('getBalance', [this.payments.house.publicKey, { commitment: 'confirmed' }]);
       this.houseBalance = value;
+      this.fundsBalance = this.payments.split ? (await this.payments.rpc('getBalance', [this.payments.funds.publicKey, { commitment: 'confirmed' }])).value : null;
       this.lastError = null;
     } catch (e) {
       this.lastError = e.message;
@@ -92,7 +93,11 @@ export class Bankroll {
     if (this.houseBalance === null) return null;
     const s = this.settings();
     const usd = (x) => Math.round((x / this.solUsd()) * LAMPORTS_PER_SOL);
-    const bankroll = this.houseBalance - this.owed() - Math.round(this.cfg.houseReserve * LAMPORTS_PER_SOL);
+    // Two wallets: the bankroll wallet, plus whatever the player-funds wallet holds above what players are
+    // owed (house winnings not yet settled; negative if the house lost since the last settlement).
+    const total = this.houseBalance + (this.payments.split ? this.fundsBalance ?? 0 : 0);
+    const reserves = (this.payments.split ? 2 : 1) * Math.round(this.cfg.houseReserve * LAMPORTS_PER_SOL);
+    const bankroll = total - this.owed() - reserves;
     const effective = Math.max(0, bankroll + Math.round(s.inflowBoostHours * this.inflowPerHour()));
     let max = Math.max(usd(s.floorUsd), Math.floor((effective * s.maxBetPct) / 100));
     if (s.ceilingUsd > 0) max = Math.min(max, usd(s.ceilingUsd));
@@ -108,6 +113,8 @@ export class Bankroll {
     return {
       settings: s,
       houseBalance: this.houseBalance,
+      fundsBalance: this.fundsBalance ?? null,
+      split: this.payments.split,
       owed: this.owed(),
       inflowPerHour: inflow,
       solUsd: this.solUsd(),

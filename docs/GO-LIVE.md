@@ -46,12 +46,17 @@ The dealer uses `https://play.yourdomain.com/dealer` on a tablet next to the tab
 
 The table runs with free chips until you switch it to SOL. **Start on devnet**, where SOL is free test money, and play through deposits, bets and withdrawals before using real funds.
 
-1. Make the house wallet (it receives deposits and pays withdrawals):
+1. Make the two wallets:
    ```bash
    cd /opt/live-blackjack && sudo -u casino npm run house
    ```
-   Put the printed `HOUSE_SECRET_KEY=…` line in `.env`. Anyone with this key controls the funds, so keep it secret and backed up.
-2. Fund it with test SOL at https://faucet.solana.com (choose devnet), or run `npm run house -- --airdrop`.
+   - **House bankroll wallet** (`HOUSE_SECRET_KEY`): the house's own money. Creator fees come in here, and table limits follow its balance.
+   - **Player-funds wallet** (`PLAYER_FUNDS_SECRET_KEY`): deposits come in here and withdrawals go out from here. It holds what players are owed.
+
+   Every `SETTLE_MINUTES` (default 5) the server compares the player-funds wallet with what players are owed. Anything above that is house winnings and moves to the bankroll wallet. If players won, the bankroll tops the player-funds wallet up. Every move is listed on the admin page.
+
+   Put the printed lines in `.env`. Anyone with these keys controls the funds, so keep them secret and backed up. Player deposit addresses are derived from the bankroll key, so back that one up first.
+2. Fund the bankroll wallet with test SOL at https://faucet.solana.com (choose devnet), or run `npm run house -- --airdrop`.
 3. In `.env` set:
    ```
    CURRENCY=SOL
@@ -76,7 +81,7 @@ Change `SOLANA_NETWORK=mainnet-beta`, add `ALLOW_MAINNET=true`, use a new house 
 
 On SOL tables the limits change every round with the house's own money:
 
-- **Bankroll** = house wallet balance − what players are owed (their balances and pending withdrawals) − `HOUSE_RESERVE`.
+- **Bankroll** = bankroll wallet balance, plus or minus the house result not yet settled from the player-funds wallet, minus `HOUSE_RESERVE` per wallet. Between settlements this is the same as (both wallets) − (what players are owed).
 - **Max bet per seat** = bankroll × the % you set on the admin page (default 2.5%: $5 at $200, $25 at $1,000). It never goes below the floor (default $0.10) or above the ceiling (default $100; 0 turns the ceiling off).
 - **Round cap** = bankroll × % (default 10%). Everything staked in one round has to fit under it: seats, Bet Behind, doubles and splits. Bets that would go over it are refused.
 - **Inflow boost** (off by default): counts N hours of recent creator-fee income as bankroll.
@@ -84,9 +89,9 @@ On SOL tables the limits change every round with the house's own money:
 
 Next to the settings, the admin page estimates how likely the bankroll is to halve within an hour, a day and 30 days. The estimate updates as you change the numbers. It's a rough model, but it shows the trade-off between bigger bets and the chance of the bankroll running dry.
 
-## 6. Creator fees into the house wallet
+## 6. Creator fees into the bankroll wallet
 
-Put the token creator wallet's key in `CREATOR_SECRET_KEY`. Every `SWEEP_MINUTES` the server moves everything above `CREATOR_KEEP` from that wallet into the house wallet, and the admin page lists each sweep. Claiming the rewards from Pump.fun or Meteora into the creator wallet is still a step you do on their site. Each platform does it differently, and an automatic claim needs testing on your actual token first. The code has a hook for it (`claimers` in `server/sweep.js`).
+Put the token creator wallet's key in `CREATOR_SECRET_KEY`. Every `SWEEP_MINUTES` the server moves everything above `CREATOR_KEEP` from that wallet into the bankroll wallet, and the admin page lists each sweep. Claiming the rewards from Pump.fun or Meteora into the creator wallet is still a step you do on their site. Each platform does it differently, and an automatic claim needs testing on your actual token first. The code has a hook for it (`claimers` in `server/sweep.js`).
 
 ## 7. Player protection settings
 

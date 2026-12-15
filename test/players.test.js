@@ -270,3 +270,44 @@ test('a free bet pays only its winnings; a push returns it as free-bet money; it
   assert.equal(ledger.balance(u.id, 'PLAY_BONUS'), 500);
   assert.equal(ledger.balance(u.id, 'PLAY'), real0 + 500);
 });
+
+test('two wallets: deposits land in player funds, and the house result is settled with the bankroll wallet', async () => {
+  const bank = newKeypair();
+  const funds = newKeypair();
+  const p1 = newKeypair().publicKey;
+  const env = setup({ currency: 'SOL', houseSecretKey: bank.secretKey, playerFundsSecretKey: funds.secretKey, solanaNetwork: 'devnet', houseReserve: 0.01, settleMin: 0.01 }, {});
+  const { db, ledger } = env;
+  const compliance = new Compliance({ db, config: env.cfg });
+  const bal = new Map([[bank.publicKey, 5e9], [funds.publicKey, 0]]);
+  const sent = [];
+  let t = 1e12;
+  const rpc = async (m, p) => {
+    if (m === 'getBalance') return { value: bal.get(p[0]) || 0 };
+    if (m === 'getLatestBlockhash') return { value: { blockhash: bs58.encode(nacl.randomBytes(32)), lastValidBlockHeight: 1 } };
+    if (m === 'sendTransaction') { sent.push(p[0]); return 'ok'; }
+    if (m === 'getTransaction') return { meta: { err: null, innerInstructions: [] }, transaction: { message: { instructions: [{ program: 'system', parsed: { type: 'transfer', info: { source: p1, destination: funds.publicKey, lamports: 1e9 } } }] } } };
+    throw new Error('unexpected ' + m);
+  };
+  const payments = new Payments({ db, ledger, compliance, config: env.cfg, rpc, now: () => t });
+  assert.equal(payments.split, true);
+  assert.equal(payments.info().house, funds.publicKey); // players pay the player-funds wallet
+  const id = Number(db.prepare('INSERT INTO users (name, wallet, created_at) VALUES (?, ?, ?)').run('p', p1, Date.now()).lastInsertRowid);
+  const r = await payments._processSignature(bs58.encode(nacl.randomBytes(64)));
+  assert.equal(r.status, 'credited');
+  bal.set(funds.publicKey, 1e9 + 1e7);
+  assert.equal(await payments.settle(), null); // funds hold exactly what is owed (+ reserve): nothing to move
+  // The player loses 0.4 SOL at the table: the player-funds wallet now holds house money.
+  ledger.debit(id, 'SOL', 4e8, 'bet');
+  const s1 = await payments.settle();
+  assert.equal(s1.direction, 'to-bankroll');
+  assert.equal(s1.lamports, 4e8 - 10_000); // what it holds above owed + reserve, minus the fee
+  // Later the player wins 1 SOL: the bankroll tops the player-funds wallet up.
+  bal.set(funds.publicKey, 1e9 + 1e7 - s1.lamports - 10_000);
+  ledger.credit(id, 'SOL', 1e9, 'payout');
+  assert.equal(await payments.settle(), null); // waits 90 s for the last settlement to land
+  t += 120_000;
+  const s2 = await payments.settle();
+  assert.equal(s2.direction, 'to-player-funds');
+  assert.equal(s2.lamports, 1.6e9 + 1e7 - (1e9 + 1e7 - s1.lamports - 10_000));
+  assert.equal(payments.settlements().length, 2);
+});

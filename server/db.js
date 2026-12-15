@@ -129,6 +129,7 @@ export function openDb(file = config.dbPath) {
   add('funding_wallet', 'TEXT');       // accounts: the wallet their first deposit came from (token is checked here)
   add('funding_verified', 'INTEGER NOT NULL DEFAULT 0'); // always 1 when funding_wallet is set (kept for older databases)
   db.exec('UPDATE users SET funding_wallet = NULL WHERE funding_verified = 0'); // drop any unproven wallets from older builds
+  db.exec('CREATE TABLE IF NOT EXISTS settlements (id INTEGER PRIMARY KEY, direction TEXT NOT NULL, lamports INTEGER NOT NULL, signature TEXT, created_at INTEGER NOT NULL)');
   add('deposit_address', 'TEXT');      // accounts: personal deposit address (key derived from the house key)
   add('deposit_watch_until', 'INTEGER NOT NULL DEFAULT 0'); // scan this address until then (set when the player opens Deposit)
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_deposit_addr ON users(deposit_address)');

@@ -56,7 +56,13 @@ export const config = {
   solanaNetwork: env.SOLANA_NETWORK || 'devnet',
   allowMainnet: bool(env.ALLOW_MAINNET, false),
   paymentsRpcUrl: env.PAYMENTS_RPC_URL || '',
-  houseSecretKey: env.HOUSE_SECRET_KEY || '', // hot wallet that receives deposits and pays withdrawals
+  houseSecretKey: env.HOUSE_SECRET_KEY || '', // house bankroll wallet: creator fees come in here, limits are based on it
+  // Player-funds wallet: deposits come in here and withdrawals go out from here. It holds what players
+  // are owed; the house result moves between it and the bankroll wallet every SETTLE_MINUTES.
+  // Empty = one wallet for both (older setups).
+  playerFundsSecretKey: env.PLAYER_FUNDS_SECRET_KEY || '',
+  settleMinutes: num(env.SETTLE_MINUTES, 5),
+  settleMin: num(env.SETTLE_MIN, 0.01), // SOL; smaller differences wait for the next settlement
   depositCommitment: env.DEPOSIT_COMMITMENT || 'finalized',
   depositScanSeconds: num(env.DEPOSIT_SCAN_SECONDS, 15),
   minDeposit: num(env.MIN_DEPOSIT, 0.01), // SOL

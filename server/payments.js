@@ -45,12 +45,16 @@ export class Payments {
     this.rpc = rpc || makeRpc(config.paymentsRpcUrl);
     this.onBalance = onBalance; // (userId) => push new balance to the player
     this.now = now;
-    this.house = keypairFromSecret(config.houseSecretKey);
+    this.house = keypairFromSecret(config.houseSecretKey); // house bankroll wallet
+    this.funds = keypairFromSecret(config.playerFundsSecretKey) || this.house; // player-funds wallet
+    this.split = !!this.house && this.funds.publicKey !== this.house.publicKey;
+    this.lastSettleAt = 0;
     if (config.solanaNetwork === 'mainnet-beta' && !config.allowMainnet) {
       throw new Error('SOLANA_NETWORK=mainnet-beta needs ALLOW_MAINNET=true as well.');
     }
     this._lock = Promise.resolve();
     this.ignoreSources = new Set(); // e.g. the creator wallet: its sweeps are house income, not a player deposit
+    if (this.split) this.ignoreSources.add(this.house.publicKey); // settlement top-ups are not deposits
   }
 
   get enabled() {
@@ -58,7 +62,7 @@ export class Payments {
   }
 
   info() {
-    return { network: this.cfg.solanaNetwork, house: this.house?.publicKey || null, minDeposit: this.cfg.minDeposit, minWithdraw: this.cfg.minWithdraw, withdrawAutoMax: this.cfg.withdrawAutoMax, withdrawDailyMax: this.cfg.withdrawDailyMax };
+    return { network: this.cfg.solanaNetwork, house: this.funds?.publicKey || null, bankrollWallet: this.house?.publicKey || null, split: this.split, minDeposit: this.cfg.minDeposit, minWithdraw: this.cfg.minWithdraw, withdrawAutoMax: this.cfg.withdrawAutoMax, withdrawDailyMax: this.cfg.withdrawDailyMax };
   }
 
   _need(user) {
@@ -74,7 +78,7 @@ export class Payments {
     // so a deposit from any wallet (Phantom here, or sent by hand) is theirs.
     const source = user.wallet || (isWallet(from) ? from : null);
     if (!source) throw new Error('Open your wallet in Phantom first.');
-    const to = user.wallet ? this.house.publicKey : this.depositAddress(user).address;
+    const to = user.wallet ? this.funds.publicKey : this.depositAddress(user).address;
     const lamports = toLamports(sol);
     if (!(lamports >= toLamports(this.cfg.minDeposit))) throw new Error(`Minimum deposit is ${this.cfg.minDeposit} SOL.`);
     this.compliance.checkDeposit(user.id, lamports, country);
@@ -98,7 +102,7 @@ export class Payments {
     return { address, linkedWallet: user.funding_verified ? user.funding_wallet : null };
   }
 
-  /** Pick up transfers to the deposit addresses players are watching, then move the SOL to the house. */
+  /** Pick up transfers to the deposit addresses players are watching, then move the SOL to the player-funds wallet. */
   scanDepositAddresses() {
     return this._exclusive(async () => {
       if (!this.house) return 0;
@@ -137,7 +141,7 @@ export class Payments {
     const kp = this._depositKey(userId);
     if (kp.publicKey !== address) return null;
     const { value: bh } = await this.rpc('getLatestBlockhash', [{ commitment: 'finalized' }]);
-    const msg = transferMessage({ from: address, to: this.house.publicKey, lamports: bal - SWEEP_FEE, blockhash: bh.blockhash });
+    const msg = transferMessage({ from: address, to: this.funds.publicKey, lamports: bal - SWEEP_FEE, blockhash: bh.blockhash });
     const tx = serializeTx(msg, signMessage(msg, kp.secretKey));
     this.sweptAt.set(address, this.now());
     await this.rpc('sendTransaction', [Buffer.from(tx).toString('base64'), { encoding: 'base64' }]);
@@ -172,7 +176,7 @@ export class Payments {
     // 1. Paid to the house: matched by the sending wallet. Sweeps from deposit addresses are not deposits.
     const bySource = new Map();
     for (const t of transfers) {
-      if (t.destination !== this.house.publicKey || this.ignoreSources.has(t.source) || ownerOf(t.source)) continue;
+      if (t.destination !== this.funds.publicKey || this.ignoreSources.has(t.source) || ownerOf(t.source)) continue;
       bySource.set(t.source, (bySource.get(t.source) || 0) + Number(t.lamports));
     }
     let user = null;
@@ -184,7 +188,7 @@ export class Payments {
       if (bySource.size === 1) user = this.db.prepare('SELECT * FROM users WHERE wallet = ? OR (funding_wallet = ? AND funding_verified = 1)').get(wallet, wallet) || null;
     } else {
       // 2. Paid to an account's personal deposit address: it is theirs, whichever wallet sent it.
-      const toAddr = transfers.find((t) => t.source !== this.house.publicKey && ownerOf(t.destination));
+      const toAddr = transfers.find((t) => t.source !== this.funds.publicKey && t.source !== this.house.publicKey && ownerOf(t.destination));
       if (!toAddr) return { status: 'ignored' }; // e.g. the house's own payout, or a sweep
       user = ownerOf(toAddr.destination);
       wallet = toAddr.source;
@@ -222,7 +226,7 @@ export class Payments {
       const cursor = this.db.prepare("SELECT v FROM kv WHERE k = 'deposit_cursor'").get()?.v;
       const opts = { limit: 100, commitment: this.cfg.depositCommitment };
       if (cursor) opts.until = cursor;
-      const sigs = await this.rpc('getSignaturesForAddress', [this.house.publicKey, opts]);
+      const sigs = await this.rpc('getSignaturesForAddress', [this.funds.publicKey, opts]);
       let n = 0;
       for (const s of [...sigs].reverse()) {
         if (!s.err) {
@@ -316,7 +320,7 @@ export class Payments {
       // 2. send queued payouts, oldest first, while the hot wallet can cover them
       const queued = this.db.prepare("SELECT * FROM withdrawals WHERE status = 'queued' ORDER BY id").all();
       if (!queued.length) return;
-      let { value: houseBal } = await this.rpc('getBalance', [this.house.publicKey, { commitment: 'confirmed' }]);
+      let { value: houseBal } = await this.rpc('getBalance', [this.funds.publicKey, { commitment: 'confirmed' }]);
       const reserve = toLamports(this.cfg.houseReserve);
       for (const w of queued) {
         if (houseBal - w.lamports - FEE_LAMPORTS < reserve) {
@@ -324,8 +328,8 @@ export class Payments {
           continue;
         }
         const { value: bh } = await this.rpc('getLatestBlockhash', [{ commitment: 'finalized' }]);
-        const msg = transferMessage({ from: this.house.publicKey, to: w.wallet, lamports: w.lamports, blockhash: bh.blockhash, memo: `withdraw:${w.id}` });
-        const sig = signMessage(msg, this.house.secretKey);
+        const msg = transferMessage({ from: this.funds.publicKey, to: w.wallet, lamports: w.lamports, blockhash: bh.blockhash, memo: `withdraw:${w.id}` });
+        const sig = signMessage(msg, this.funds.secretKey);
         const signature = bs58.encode(sig);
         // Record before sending: if anything fails after this point, the expiry check above settles it.
         this._set(w.id, { status: 'sent', signature, last_valid_height: bh.lastValidBlockHeight, note: null });
@@ -347,12 +351,58 @@ export class Payments {
     };
   }
 
+  // ---------- settlement between the two wallets ----------
+  /** What the player-funds wallet must hold: player balances + payouts not yet confirmed + a fee reserve. */
+  fundsTarget() {
+    const balances = this.db.prepare("SELECT COALESCE(SUM(balance), 0) s FROM accounts WHERE currency = 'SOL'").get().s;
+    const payouts = this.db.prepare("SELECT COALESCE(SUM(lamports), 0) s FROM withdrawals WHERE status IN ('review', 'queued', 'sent')").get().s;
+    return balances + payouts + toLamports(this.cfg.houseReserve);
+  }
+
+  /**
+   * Move the house result between the wallets: whatever the player-funds wallet holds above what players
+   * are owed is house money and goes to the bankroll wallet; a shortfall is topped up from the bankroll.
+   */
+  settle() {
+    return this._exclusive(async () => {
+      if (!this.split) return null;
+      if (this.now() - this.lastSettleAt < 90_000) return null; // let the last one land first
+      const { value: fundsBal } = await this.rpc('getBalance', [this.funds.publicKey, { commitment: 'confirmed' }]);
+      const diff = fundsBal - this.fundsTarget();
+      if (Math.abs(diff) < toLamports(this.cfg.settleMin)) return null;
+      let from = this.funds;
+      let to = this.house;
+      let lamports = diff - FEE_LAMPORTS;
+      if (diff < 0) {
+        const { value: houseBal } = await this.rpc('getBalance', [this.house.publicKey, { commitment: 'confirmed' }]);
+        from = this.house;
+        to = this.funds;
+        lamports = Math.min(-diff, houseBal - toLamports(this.cfg.houseReserve) - FEE_LAMPORTS);
+      }
+      if (!(lamports > 0)) return null;
+      const { value: bh } = await this.rpc('getLatestBlockhash', [{ commitment: 'finalized' }]);
+      const msg = transferMessage({ from: from.publicKey, to: to.publicKey, lamports, blockhash: bh.blockhash, memo: 'settle' });
+      const signature = bs58.encode(signMessage(msg, from.secretKey));
+      const direction = from === this.funds ? 'to-bankroll' : 'to-player-funds';
+      this.lastSettleAt = this.now();
+      this.db.prepare('INSERT INTO settlements (direction, lamports, signature, created_at) VALUES (?, ?, ?, ?)').run(direction, lamports, signature, this.now());
+      await this.rpc('sendTransaction', [Buffer.from(serializeTx(msg, bs58.decode(signature))).toString('base64'), { encoding: 'base64', preflightCommitment: 'confirmed' }]);
+      return { direction, lamports, signature };
+    });
+  }
+
+  settlements(limit = 20) {
+    return this.db.prepare('SELECT direction, lamports, signature, created_at FROM settlements ORDER BY id DESC LIMIT ?').all(limit);
+  }
+
   async houseStatus() {
     const liabilities = this.db.prepare("SELECT COALESCE(SUM(balance), 0) s FROM accounts WHERE currency = 'SOL'").get().s;
     const pending = this.db.prepare("SELECT COALESCE(SUM(lamports), 0) s FROM withdrawals WHERE status IN ('review', 'queued', 'sent')").get().s;
     let balance = null;
+    let fundsBalance = null;
     if (this.house) balance = (await this.rpc('getBalance', [this.house.publicKey, { commitment: 'confirmed' }])).value;
-    return { ...this.info(), balance, liabilities, pendingWithdrawals: pending };
+    if (this.split) fundsBalance = (await this.rpc('getBalance', [this.funds.publicKey, { commitment: 'confirmed' }])).value;
+    return { ...this.info(), balance, fundsBalance, liabilities, pendingWithdrawals: pending, settlements: this.settlements() };
   }
 
   _exclusive(fn) {

@@ -8,7 +8,10 @@
   const house = '7Fa66moxve3YpyoEbRy8dpwYs69NvVwqzktFYp8sfoQw';
   let settings = { maxBetPct: 2.5, floorUsd: 0.1, ceilingUsd: 100, exposurePct: 10, inflowBoostHours: 0, solUsdFallback: 150, players: 3, betShare: 0.6, roundsPerHour: 50, hoursPerDay: 8 };
   const price = 200;
-  const houseBalance = 2.43 * SOL; // 1 SOL ($200) of it is house money, the rest is owed to players
+  const bankWallet = 'BankRo11Wa11etDemo1111111111111111111111111';
+  const houseBalance = 0.98 * SOL; // bankroll wallet
+  // player-funds wallet: what players are owed + reserve + 0.04 SOL the house won since the last settlement
+  const fundsBalance = () => owed() + 0.01 * SOL + 0.04 * SOL;
   const sweeps = [
     { created_at: now - 1 * H, lamports: 0.06 * SOL, status: 'confirmed', signature: sig(1) },
     { created_at: now - 4 * H, lamports: 0.11 * SOL, status: 'confirmed', signature: sig(2) },
@@ -30,7 +33,7 @@
 
   function limits() {
     const usd = (x) => Math.round((x / price) * SOL);
-    const bankroll = houseBalance - owed() - 0.01 * SOL;
+    const bankroll = houseBalance + fundsBalance() - owed() - 0.02 * SOL;
     const effective = Math.max(0, bankroll + Math.round(settings.inflowBoostHours * inflow()));
     let max = Math.max(usd(settings.floorUsd), Math.floor((effective * settings.maxBetPct) / 100));
     if (settings.ceilingUsd > 0) max = Math.min(max, usd(settings.ceilingUsd));
@@ -53,11 +56,12 @@
     if (!u.includes('/api/admin/')) return realFetch(url, opts);
     const body = opts.body ? JSON.parse(opts.body) : {};
     if (u.endsWith('/api/admin/overview')) {
-      return ok({ house: { network: 'devnet', house, balance: houseBalance, liabilities: playerBalances, pendingWithdrawals: owed() - playerBalances }, withdrawals, deposits });
+      return ok({ house: { network: 'devnet', house, bankrollWallet: bankWallet, split: true, balance: houseBalance, fundsBalance: fundsBalance(), liabilities: playerBalances, pendingWithdrawals: owed() - playerBalances,
+        settlements: [{ direction: 'to-bankroll', lamports: 0.07 * SOL, signature: sig(9), created_at: now - 0.1 * H }, { direction: 'to-player-funds', lamports: 0.12 * SOL, signature: sig(10), created_at: now - 0.2 * H }, { direction: 'to-bankroll', lamports: 0.05 * SOL, signature: sig(11), created_at: now - 0.3 * H }] }, withdrawals, deposits });
     }
     if (u.endsWith('/api/admin/bankroll')) {
       if (opts.method === 'POST') for (const k of Object.keys(settings)) if (k in body && Number.isFinite(+body[k])) settings[k] = +body[k];
-      return ok({ settings, houseBalance, owed: owed(), inflowPerHour: inflow(), solUsd: price, priceLive: true, limits: limits(), error: null, sweeps, sweeper: 'CreatorWa11etDemo111111111111111111111111111' });
+      return ok({ settings, houseBalance, fundsBalance: fundsBalance(), split: true, owed: owed(), inflowPerHour: inflow(), solUsd: price, priceLive: true, limits: limits(), error: null, sweeps, sweeper: 'CreatorWa11etDemo111111111111111111111111111' });
     }
     if (u.endsWith('/api/admin/holding')) {
       if (opts.method === 'POST') Object.assign(holding, body);

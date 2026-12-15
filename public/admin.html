@@ -60,6 +60,7 @@
     </form>
     <table id="dropList"></table>
     <h2>Creator-fee sweeps</h2><p class="muted" id="sweepNote"></p><table id="sw"></table>
+    <h2>Settlements between the wallets</h2><p class="muted">Every few minutes the house result moves between the player-funds wallet and the bankroll wallet, so the player-funds wallet always holds exactly what players are owed.</p><table id="settle"></table>
     <h2>Withdrawals</h2><table id="wd"></table>
     <h2>Deposits</h2><table id="dep"></table>
   </div>
@@ -83,12 +84,17 @@
     try { d = await api('/api/admin/overview'); } catch (e) { $('login').hidden = false; $('app').hidden = true; return alertLike(e.message); }
     $('login').hidden = true; $('app').hidden = false;
     const h = d.house; net = h.network;
-    const cover = h.balance == null ? null : h.balance - h.liabilities;
+    const owedAll = h.liabilities + h.pendingWithdrawals;
+    const fundsBal = h.split ? h.fundsBalance : h.balance;
+    const cover = fundsBal == null ? null : fundsBal - owedAll;
     $('cards').innerHTML = [
-      ['Network', h.network], ['House wallet', h.house || 'not set'], ['Hot wallet balance', h.balance == null ? (h.error || '–') : sol(h.balance) + ' SOL'],
+      ['House bankroll wallet', h.balance == null ? (h.error || '–') : sol(h.balance) + ' SOL', false, h.bankrollWallet],
+      ['Player-funds wallet', fundsBal == null ? '–' : sol(fundsBal) + ' SOL', false, h.split ? h.house : 'same wallet as the bankroll (set PLAYER_FUNDS_SECRET_KEY to split)'],
       ['Player balances owed', sol(h.liabilities) + ' SOL'], ['Pending payouts', sol(h.pendingWithdrawals) + ' SOL'],
-      ['Cover (wallet − owed)', cover == null ? '–' : sol(cover) + ' SOL', cover != null && cover < 0],
-    ].map(([l, v, w]) => `<div class="card ${w ? 'warn' : ''}"><label>${l}</label><b>${esc(v)}</b></div>`).join('');
+      [cover == null ? 'Player funds covered' : cover >= 0 ? '✓ Player funds covered' : '✗ Player funds short', cover == null ? '–' : (cover >= 0 ? '+' : '') + sol(cover) + ' SOL', cover != null && cover < 0, h.split ? 'Extra above what players are owed moves to the bankroll at the next settlement; a shortfall is topped up from it.' : ''],
+      ['Network', h.network],
+    ].map(([l, v, w, sub]) => `<div class="card ${w ? 'warn' : ''}"><label>${l}</label><b>${esc(v)}</b>${sub ? `<div class="muted" style="word-break:break-all;margin-top:4px">${esc(sub)}</div>` : ''}</div>`).join('');
+    $('settle').innerHTML = '<tr><th>When</th><th>Direction</th><th>Amount</th><th>Tx</th></tr>' + ((h.settlements || []).map((x) => `<tr><td>${new Date(x.created_at).toLocaleString()}</td><td>${x.direction === 'to-bankroll' ? 'House won → bankroll' : 'House lost → player funds'}</td><td>${sol(x.lamports)}</td><td>${tx(x.signature)}</td></tr>`).join('') || '<tr><td class="muted" colspan="4">None yet</td></tr>');
     $('wd').innerHTML = '<tr><th>#</th><th>Player</th><th>Amount</th><th>Status</th><th>Tx</th><th>Note</th><th>When</th><th></th></tr>' + d.withdrawals.map((w) =>
       `<tr><td>${w.id}</td><td>${esc(w.name)}</td><td>${sol(w.lamports)}</td><td class="st ${w.status}">${w.status}</td><td>${tx(w.signature)}</td><td>${esc(w.note)}</td><td>${new Date(w.created_at).toLocaleString()}</td>
        <td>${w.status === 'review' ? `<button class="ok" data-a="approve" data-id="${w.id}">Approve</button><button class="no" data-a="reject" data-id="${w.id}">Reject</button>` : ''}</td></tr>`).join('');
@@ -138,7 +144,7 @@
     const L = br.limits;
     const usd = (l) => (l == null ? '–' : (l / 1e9).toLocaleString(undefined, { maximumFractionDigits: 4 }) + ' SOL ($' + ((l / 1e9) * br.solUsd).toFixed(2) + ')');
     $('brCards').innerHTML = [
-      ['House wallet', usd(br.houseBalance)], ['Owed to players', usd(br.owed)], ['Bankroll (house money)', usd(L && L.bankroll)],
+      ['Bankroll wallet', usd(br.houseBalance)], ...(br.split ? [['Player-funds wallet', usd(br.fundsBalance)]] : []), ['Owed to players', usd(br.owed)], ['Bankroll (house money)', usd(L && L.bankroll)],
       ['Fee income, per hour (24 h avg)', usd(br.inflowPerHour)], ['Max bet now', usd(L && L.max)], ['Round cap now', usd(L && L.exposureCap)],
       ['SOL price', '$' + br.solUsd + (br.priceLive ? '' : ' (fallback)')],
     ].map(([l, v]) => `<div class="card"><label>${l}</label><b>${esc(v)}</b></div>`).join('');
@@ -149,7 +155,7 @@
       for (const [k] of FIELDS) $('f_' + k).value = br.settings[k];
     }
     drawRisk();
-    $('sweepNote').textContent = br.sweeper ? `Creator wallet ${br.sweeper} is swept into the house wallet automatically.` : 'Set CREATOR_SECRET_KEY in .env to sweep creator fees into the house wallet.';
+    $('sweepNote').textContent = br.sweeper ? `Creator wallet ${br.sweeper} is swept into the bankroll wallet automatically.` : 'Set CREATOR_SECRET_KEY in .env to sweep creator fees into the house wallet.';
     $('sw').innerHTML = '<tr><th>When</th><th>Amount</th><th>Status</th><th>Tx</th></tr>' + br.sweeps.map((x) => `<tr><td>${new Date(x.created_at).toLocaleString()}</td><td>${sol(x.lamports)}</td><td class="st ${x.status === 'sent' ? 'queued' : x.status}">${x.status}</td><td>${tx(x.signature)}</td></tr>`).join('');
   }
   async function loadHolding() {

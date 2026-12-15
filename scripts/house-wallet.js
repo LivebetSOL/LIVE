@@ -1,32 +1,40 @@
-// Make a new house hot wallet for the cashier, or check an existing one.
-//   node scripts/house-wallet.js            -> prints a new keypair to put in .env
-//   node scripts/house-wallet.js --airdrop  -> also asks devnet for 1 test SOL (devnet only)
+// Make the two cashier wallets, or check existing ones.
+//   npm run house             -> prints new keys for any wallet missing from .env, and both balances
+//   npm run house -- --airdrop -> also asks devnet for 1 test SOL for the bankroll wallet (devnet only)
+// HOUSE_SECRET_KEY:          house bankroll wallet (creator fees come in here; table limits are based on it)
+// PLAYER_FUNDS_SECRET_KEY:   player-funds wallet (deposits come in, withdrawals go out; holds what players are owed)
 import { newKeypair, keypairFromSecret } from '../server/solanaTx.js';
 import { config } from '../server/config.js';
 import { makeRpc } from '../server/payments.js';
 
-const existing = config.houseSecretKey ? keypairFromSecret(config.houseSecretKey) : null;
-const kp = existing || newKeypair();
-if (existing) console.log(`House wallet from .env: ${kp.publicKey}`);
-else {
-  console.log('New house wallet. Add this line to .env and keep it secret (it controls the funds):\n');
-  console.log(`HOUSE_SECRET_KEY=${kp.secretKey}\n`);
-  console.log(`Public address: ${kp.publicKey}`);
-}
-console.log(`Network: ${config.solanaNetwork} (${config.paymentsRpcUrl})`);
 const rpc = makeRpc(config.paymentsRpcUrl);
-if (process.argv.includes('--airdrop')) {
-  if (config.solanaNetwork !== 'devnet') throw new Error('Airdrops only exist on devnet.');
+console.log(`Network: ${config.solanaNetwork} (${config.paymentsRpcUrl})\n`);
+const wallets = [
+  ['HOUSE_SECRET_KEY', 'House bankroll wallet', config.houseSecretKey],
+  ['PLAYER_FUNDS_SECRET_KEY', 'Player-funds wallet', config.playerFundsSecretKey],
+];
+const made = [];
+for (const [env, label, secret] of wallets) {
+  const existing = secret ? keypairFromSecret(secret) : null;
+  const kp = existing || newKeypair();
+  if (!existing) made.push(`${env}=${kp.secretKey}`);
+  let bal = '?';
   try {
-    const sig = await rpc('requestAirdrop', [kp.publicKey, 1_000_000_000]);
-    console.log('Airdrop requested:', sig, '\nIf it is rate-limited, use https://faucet.solana.com instead.');
+    bal = (await rpc('getBalance', [kp.publicKey, { commitment: 'confirmed' }])).value / 1e9 + ' SOL';
   } catch (e) {
-    console.log('Airdrop failed (' + e.message + '). Use https://faucet.solana.com instead.');
+    bal = 'could not read (' + e.message + ')';
+  }
+  console.log(`${label}${existing ? '' : ' (new)'}: ${kp.publicKey}  balance ${bal}`);
+  if (env === 'HOUSE_SECRET_KEY' && process.argv.includes('--airdrop')) {
+    if (config.solanaNetwork !== 'devnet') throw new Error('Airdrops only exist on devnet.');
+    try {
+      console.log('  airdrop requested:', await rpc('requestAirdrop', [kp.publicKey, 1_000_000_000]));
+    } catch (e) {
+      console.log('  airdrop failed (' + e.message + '). Use https://faucet.solana.com instead.');
+    }
   }
 }
-try {
-  const { value } = await rpc('getBalance', [kp.publicKey, { commitment: 'confirmed' }]);
-  console.log(`Balance: ${value / 1e9} SOL`);
-} catch (e) {
-  console.log('Could not read the balance: ' + e.message);
+if (made.length) {
+  console.log('\nAdd these lines to .env and keep them secret (they control the funds):\n');
+  for (const l of made) console.log(l);
 }
