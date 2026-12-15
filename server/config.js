@@ -59,6 +59,11 @@ export const config = {
   withdrawDailyMax: num(env.WITHDRAW_DAILY_MAX, 10), // SOL per player per 24 h, 0 = no cap
   houseReserve: num(env.HOUSE_RESERVE, 0.01), // SOL kept in the hot wallet for fees
   adminToken: env.ADMIN_TOKEN || '', // for /admin; empty disables the admin API
+  creatorSecretKey: env.CREATOR_SECRET_KEY || '', // token creator wallet: its SOL is swept to the house wallet
+  sweepMinutes: num(env.SWEEP_MINUTES, 10),
+  sweepMin: num(env.SWEEP_MIN, 0.05), // SOL; smaller amounts wait for the next sweep
+  creatorKeep: num(env.CREATOR_KEEP, 0.01), // SOL left in the creator wallet for fees
+  dynamicLimits: bool(env.DYNAMIC_LIMITS, true), // SOL tables: limits follow the bankroll (settings at /admin)
 
   // ---------- Player protection and compliance hooks ----------
   geoBlockEnabled: bool(env.GEO_BLOCK_ENABLED, false), // off for now

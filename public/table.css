@@ -437,3 +437,16 @@ table.hist-t a { color: var(--cyan); }
   #bigDecision .dec .x2 { display: grid; }
   #preHint { right: 10px; }
 }
+
+/* ---------- Bet Behind ---------- */
+.bb-wrap { position: absolute; left: 50%; bottom: calc(100% - var(--rw) * .46 * .2); transform: translateX(-50%); display: none; gap: 4px; z-index: 3; pointer-events: auto; white-space: nowrap; }
+.seat.can-bb .bb-wrap { display: flex; }
+.bb, .bb-x { border: 1px solid rgba(255, 63, 209, .6); background: rgba(20, 6, 30, .85); color: #ffd6f6; border-radius: 999px; font: 700 calc(var(--sw) * .0065 + 3px) var(--display);
+  padding: 4px 10px; box-shadow: 0 0 12px rgba(255, 63, 209, .35); }
+.bb:hover { background: rgba(255, 63, 209, .25); }
+.bb-x { padding: 4px 8px; }
+.seat.my-bb .bb { background: linear-gradient(135deg, rgba(255, 63, 209, .55), rgba(139, 92, 246, .55)); color: #fff; }
+.bb-count { position: absolute; left: 50%; top: calc(100% + 2px); transform: translateX(-50%); font: 700 calc(var(--sw) * .0055 + 3px) var(--display); color: #ffd6f6; white-space: nowrap;
+  background: rgba(20, 6, 30, .8); border: 1px solid rgba(255, 63, 209, .4); border-radius: 999px; padding: 1px 7px; pointer-events: none; }
+.bb-count:empty { display: none; }
+@media (max-width: 760px) { .bb-count { display: none; } .bb { padding: 3px 7px; } }

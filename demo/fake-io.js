@@ -125,6 +125,7 @@ function handle(sock, ev, p, ack) {
       case 'leave': table.leave(sock.user.id); return ack({ ok: true });
       case 'bet': table.setBet(sock.user.id, Number(p.amount)); return ack({ ok: true, ...me() });
       case 'action': table.action(sock.user.id, String(p.act)); return ack({ ok: true });
+      case 'behind': table.betBehind(sock.user, Number(p.seat), Number(p.amount)); return ack({ ok: true, ...me() });
       case 'chat': broadcast('chat', chat.post(sock.user, p.text)); return ack({ ok: true });
     }
     ack({ ok: false, error: 'unknown' });

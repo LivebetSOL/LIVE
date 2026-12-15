@@ -73,7 +73,23 @@ How the money moves:
 
 Change `SOLANA_NETWORK=mainnet-beta`, add `ALLOW_MAINNET=true`, use a new house wallet and set `PAYMENTS_RPC_URL` to a paid or free-tier Helius/QuickNode URL. The public RPC rate-limits.
 
-## 5. Player protection settings
+## 5. Table limits from the bankroll
+
+On SOL tables the limits change every round with the house's own money:
+
+- **Bankroll** = house wallet balance − what players are owed (their balances and pending withdrawals) − `HOUSE_RESERVE`.
+- **Max bet per seat** = bankroll × the % you set on the admin page (default 2.5%: $5 at $200, $25 at $1,000). It never goes below the floor (default $0.10) or above the ceiling (default $100; 0 turns the ceiling off).
+- **Round cap** = bankroll × % (default 10%). Everything staked in one round has to fit under it: seats, Bet Behind, doubles and splits. Bets that would go over it are refused.
+- **Inflow boost** (off by default): counts N hours of recent creator-fee income as bankroll.
+- Dollar amounts use the live SOL price from CoinGecko, or the fallback price you set.
+
+Next to the settings, the admin page estimates how likely the bankroll is to halve within an hour, a day and 30 days. The estimate updates as you change the numbers. It's a rough model, but it shows the trade-off between bigger bets and the chance of the bankroll running dry.
+
+## 6. Creator fees into the house wallet
+
+Put the token creator wallet's key in `CREATOR_SECRET_KEY`. Every `SWEEP_MINUTES` the server moves everything above `CREATOR_KEEP` from that wallet into the house wallet, and the admin page lists each sweep. Claiming the rewards from Pump.fun or Meteora into the creator wallet is still a step you do on their site. Each platform does it differently, and an automatic claim needs testing on your actual token first. The code has a hook for it (`claimers` in `server/sweep.js`).
+
+## 7. Player protection settings
 
 These are in `.env`:
 

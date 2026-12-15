@@ -30,6 +30,7 @@ Run the tests with `npm test`.
 | Sign-in | `server/auth.js` | Guest (free chips) or Phantom wallet (signs a message, no transaction) |
 | Token gate | `server/solana.js` | Checks the wallet holds `MIN_TOKEN_BALANCE` of `TOKEN_MINT` before it can sit |
 | Cashier | `server/payments.js`, `server/solanaTx.js`, `public/wallet.js`, `public/admin.html` | SOL deposits verified on chain, withdrawals to the player's own wallet, admin approval above a threshold |
+| Bankroll limits | `server/bankroll.js`, `public/risk.js`, `server/sweep.js` | Max bet and round cap from the house wallet each round, risk estimate on the admin page, creator-fee sweep |
 | Player protection | `server/compliance.js` | Deposit and loss limits, breaks, age confirmation, reality checks; geo-blocking and KYC hooks (off) |
 | Chat | `server/chat.js` | Length limit, slow mode, banned words, dealer can delete and mute |
 | Player page | `public/index.html`, `table.js`, `table.css` | Video, 7-seat felt, chip tray, Hit/Stand/Double/Split, countdown, results history, chat |
@@ -71,7 +72,7 @@ One small VPS runs everything. `deploy/install.sh` sets it all up in one command
 
 - Betting in your own token (SOL only for now).
 - A KYC provider (the hook is there, switched off).
-- Side bets (21+3, Perfect Pairs), bet behind, insurance.
+- Side bets and insurance (not planned).
 - Several tables at once.
 - Camera card recognition (see above).
 - Admin page for players and the round history (rounds are stored in the `rounds` table; `GET /api/rounds` lists the last 50).

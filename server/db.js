@@ -94,6 +94,15 @@ export function openDb(file = config.dbPath) {
       created_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+    -- Creator-fee sweeps: creator wallet -> house wallet.
+    CREATE TABLE IF NOT EXISTS sweeps (
+      id INTEGER PRIMARY KEY,
+      lamports INTEGER NOT NULL,
+      signature TEXT,
+      last_valid_height INTEGER,
+      status TEXT NOT NULL,                   -- sent | confirmed | failed
+      created_at INTEGER NOT NULL
+    );
   `);
   return db;
 }

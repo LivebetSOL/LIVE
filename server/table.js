@@ -10,12 +10,12 @@ import {
   canDouble, canSplit, canHit, settleHand, makeShoe,
 } from './engine.js';
 import { InsufficientFunds } from './ledger.js';
-import { toMinor } from './currencies.js';
+import { toMinor, CURRENCIES } from './currencies.js';
 
 export const SEAT_COUNT = 7;
 
 export class Table {
-  constructor({ db, ledger, config, onChange = () => {}, onEvent = () => {}, guard = null }) {
+  constructor({ db, ledger, config, onChange = () => {}, onEvent = () => {}, guard = null, limitsProvider = null }) {
     this.db = db;
     this.ledger = ledger;
     this.cfg = config;
@@ -23,6 +23,8 @@ export class Table {
     this.onChange = onChange; // called after every state change
     this.onEvent = onEvent; // (userId|null, event) for toasts, balance pushes
     this.guard = guard; // (userId, extraStakeMinor) => throws if the player may not stake more (limits, breaks)
+    this.limitsProvider = limitsProvider; // () => { min, max, exposureCap } in minor units, read at each round start
+    this.behind = []; // Bet Behind: { seat, userId, name, amount, result, payout }
 
     this.phase = 'IDLE';
     this.seats = Array(SEAT_COUNT).fill(null);
@@ -39,6 +41,38 @@ export class Table {
     this.autoDeal = config.autoDeal;
     this.shoe = makeShoe(6);
     this._autoTimeout = null;
+    this.limits = this._staticLimits();
+  }
+
+  _staticLimits() {
+    return { min: toMinor(this.currency, this.cfg.minBet), max: toMinor(this.currency, this.cfg.maxBet), exposureCap: null };
+  }
+
+  /** Table limits for this round. Dynamic tables get them from the bankroll; otherwise from config. */
+  _refreshLimits() {
+    const l = this.limitsProvider?.();
+    this.limits = l ? { ...l, min: Math.min(l.min, l.max) } : this._staticLimits();
+  }
+
+  /** Everything staked on the table this round (seats, splits, doubles and Bet Behind). */
+  roundStake() {
+    let t = 0;
+    for (const s of this.seats) if (s) t += s.bet + s.hands.reduce((a, h) => a + h.bet, 0);
+    for (const b of this.behind) t += b.amount;
+    return t;
+  }
+
+  _checkAmount(amount) {
+    const fmtM = (m) => +(m / 10 ** CURRENCIES[this.currency].decimals).toFixed(4);
+    if (!Number.isInteger(amount) || amount < 0) throw new Error('Bad amount.');
+    if (amount > 0 && amount < this.limits.min) throw new Error(`Minimum bet is ${fmtM(this.limits.min)}.`);
+    if (amount > this.limits.max) throw new Error(`Maximum bet this round is ${fmtM(this.limits.max)}.`);
+  }
+
+  _checkExposure(extra) {
+    if (extra > 0 && this.limits.exposureCap !== null && this.roundStake() + extra > this.limits.exposureCap) {
+      throw new Error('The table is at its limit for this round. Try a smaller bet.');
+    }
   }
 
   // ---------- helpers ----------
@@ -95,6 +129,7 @@ export class Table {
       this.ledger.credit(userId, this.currency, seat.bet, 'bet-cancel', this.roundId);
       this._balanceEvent(userId);
     }
+    if (this.phase === 'BETTING') this._refundBehind((b) => b.seat === i, 'The player you bet behind left. Bet returned.');
     if (seat.hands.length > 0 && ['DEALING', 'PLAYING', 'DEALER'].includes(this.phase)) {
       // Mid-round: hands stay and get settled; remaining decisions auto-stand.
       seat.leaving = true;
@@ -129,6 +164,8 @@ export class Table {
     this.dealer = { cards: [] };
     this.turn = null;
     this.pending = null;
+    this.behind = [];
+    this._refreshLimits();
     this.message = 'Place your bets';
     const r = this.db.prepare("INSERT INTO rounds (started_at, status) VALUES (?, 'betting')").run(Date.now());
     this.roundId = Number(r.lastInsertRowid);
@@ -142,11 +179,10 @@ export class Table {
     if (this.phase !== 'BETTING') throw new Error('Betting is closed.');
     const i = this.seatOf(userId);
     if (i === -1) throw new Error('Take a seat first.');
-    if (!Number.isInteger(amount) || amount < 0) throw new Error('Bad amount.');
-    if (amount > 0 && amount < this.minor(this.cfg.minBet)) throw new Error(`Minimum bet is ${this.cfg.minBet}.`);
-    if (amount > this.minor(this.cfg.maxBet)) throw new Error(`Maximum bet is ${this.cfg.maxBet}.`);
+    this._checkAmount(amount);
     const seat = this.seats[i];
     const delta = amount - seat.bet;
+    this._checkExposure(delta);
     try {
       if (delta > 0) this.guard?.(userId, delta);
       if (delta > 0) this.ledger.debit(userId, this.currency, delta, 'bet', this.roundId);
@@ -158,6 +194,40 @@ export class Table {
     seat.bet = amount;
     this._balanceEvent(userId);
     this._changed();
+  }
+
+  /** Bet Behind: stake on another seated player's hand. amount = your new total on that seat (0 cancels). */
+  betBehind(user, seatIdx, amount) {
+    if (this.phase !== 'BETTING') throw new Error('Betting is closed.');
+    const seat = this.seats[seatIdx];
+    if (!seat || seat.leaving) throw new Error('Nobody is sitting there.');
+    if (seat.userId === user.id) throw new Error('That is your own seat.');
+    this._checkAmount(amount);
+    let b = this.behind.find((x) => x.seat === seatIdx && x.userId === user.id);
+    const delta = amount - (b ? b.amount : 0);
+    this._checkExposure(delta);
+    try {
+      if (delta > 0) this.guard?.(user.id, delta);
+      if (delta > 0) this.ledger.debit(user.id, this.currency, delta, 'behind', this.roundId);
+      if (delta < 0) this.ledger.credit(user.id, this.currency, -delta, 'behind-cancel', this.roundId);
+    } catch (e) {
+      if (e instanceof InsufficientFunds) throw new Error('Not enough balance.');
+      throw e;
+    }
+    if (!b) this.behind.push((b = { seat: seatIdx, userId: user.id, name: user.name, amount: 0, result: null, payout: 0 }));
+    b.amount = amount;
+    if (!amount) this.behind = this.behind.filter((x) => x !== b);
+    this._balanceEvent(user.id);
+    this._changed();
+  }
+
+  _refundBehind(match, text) {
+    for (const b of this.behind.filter(match)) {
+      this.ledger.credit(b.userId, this.currency, b.amount, 'behind-cancel', this.roundId);
+      this._balanceEvent(b.userId);
+      this.onEvent(b.userId, { type: 'toast', text });
+    }
+    this.behind = this.behind.filter((b) => !match(b));
   }
 
   closeBetting() {
@@ -173,6 +243,7 @@ export class Table {
       }
       s.bet = 0;
     }
+    this._refundBehind((b) => !this.seats[b.seat]?.hands.length, 'The player you bet behind did not bet. Bet returned.');
     if (!any) {
       this.db.prepare("UPDATE rounds SET status = 'empty', ended_at = ? WHERE id = ?").run(Date.now(), this.roundId);
       this.startBetting();
@@ -393,6 +464,17 @@ export class Table {
       this._balanceEvent(s.userId);
       detail.push({ seat: i, userId: s.userId, hands: s.hands });
     }
+    // Bet Behind follows the seated player's first hand. It does not double or split with them.
+    for (const b of this.behind) {
+      const h = this.seats[b.seat]?.hands[0];
+      const { result, payout } = h ? settleHand({ ...h, bet: b.amount }, this.dealer.cards) : { result: 'push', payout: b.amount };
+      b.result = result;
+      b.payout = payout;
+      if (payout > 0) this.ledger.credit(b.userId, this.currency, payout, 'payout', this.roundId);
+      this.onEvent(b.userId, { type: 'result', net: payout - b.amount, hands: [result], behind: true, seatName: this.seats[b.seat]?.name });
+      this._balanceEvent(b.userId);
+    }
+    if (this.behind.length) detail.push({ behind: this.behind.map(({ seat, userId, amount, result, payout }) => ({ seat, userId, amount, result, payout })) });
     const dv = handValue(this.dealer.cards).total;
     const dealerBJ = this.dealer.cards.length === 2 && dv === 21;
     this.history.unshift({ roundId: this.roundId, total: dv, blackjack: dealerBJ, bust: dv > 21, cards: [...this.dealer.cards] });
@@ -422,6 +504,7 @@ export class Table {
       s.bet = 0;
       s.hands = [];
     }
+    this._refundBehind(() => true, reason);
     this.db.prepare("UPDATE rounds SET status = 'void', ended_at = ? WHERE id = ?").run(Date.now(), this.roundId);
     this.pending = null;
     this.turn = null;
@@ -456,6 +539,8 @@ export class Table {
         }
       ),
       history: this.history,
+      limits: this.limits,
+      behind: this.behind.map(({ seat, userId, name, amount, result }) => ({ seat, userId, name, amount, result })),
     };
   }
 }

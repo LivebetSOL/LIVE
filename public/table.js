@@ -102,6 +102,12 @@
       streak = ev.net > 0 ? streak + 1 : ev.net < 0 ? 0 : streak;
       $('streakN').textContent = streak;
       $('streak').classList.toggle('hidden', streak < 1);
+      if (ev.behind) {
+        if (ev.net > 0) toast(`Bet Behind on ${ev.seatName}: you win ${fmt(ev.net, cfg.currency)}`, 'win');
+        else if (ev.net === 0) toast(`Bet Behind on ${ev.seatName}: push`);
+        else toast(`Bet Behind on ${ev.seatName}: lost ${fmt(-ev.net, cfg.currency)}`, 'lose');
+        return;
+      }
       if (ev.net > 0) toast(`You win ${fmt(ev.net, cfg.currency)}`, 'win');
       else if (ev.net === 0) toast('Push. Stake returned.');
       else toast(`Dealer wins this one (${fmt(-ev.net, cfg.currency)})`, 'lose');
@@ -489,13 +495,24 @@
         const p = seatPos(i);
         el.style.left = p.x * 100 + '%';
         el.style.top = p.y * 100 + '%';
-        el.innerHTML = `<div class="hands"></div><button class="spot" title="Seat ${i + 1}"><span class="ring"></span><span class="sit-label">Sit</span><span class="stack"></span></button><span class="spot-amt"></span><div class="tag"><span class="ava-slot"></span><div class="who"><div class="seat-name"></div><span class="holder">Holder</span></div></div>`;
+        el.innerHTML = `<div class="hands"></div><button class="spot" title="Seat ${i + 1}"><span class="ring"></span><span class="sit-label">Sit</span><span class="stack"></span></button><span class="spot-amt"></span><div class="bb-wrap"><button class="bb">+ Bet behind</button><button class="bb-x" title="Take your Bet Behind back">×</button></div><span class="bb-count"></span><div class="tag"><span class="ava-slot"></span><div class="who"><div class="seat-name"></div><span class="holder">Holder</span></div></div>`;
         el.querySelector('.spot').onclick = () => onSpot(i);
+        el.querySelector('.bb').onclick = () => betBehind(i, +1);
+        el.querySelector('.bb-x').onclick = () => betBehind(i, 0);
         wrap.appendChild(el);
       }
     }
     state.seats.forEach((s, i) => {
       const el = wrap.children[i];
+      const behind = (state.behind || []).filter((b) => b.seat === i);
+      const mineB = me && behind.find((b) => b.userId === me.user.id);
+      const canBB = !!(s && me && i !== mine && state.phase === 'BETTING' && !s.leaving);
+      el.classList.toggle('can-bb', canBB);
+      el.querySelector('.bb').textContent = mineB ? `Behind ${fmt(mineB.amount, cfg.currency)} +` : '+ Bet behind';
+      el.querySelector('.bb-x').style.display = mineB && state.phase === 'BETTING' ? '' : 'none';
+      const total = behind.reduce((a, b) => a + b.amount, 0);
+      el.querySelector('.bb-count').textContent = behind.length ? `${behind.length} behind · ${fmt(total, cfg.currency)}` : '';
+      el.classList.toggle('my-bb', !!mineB);
       el.classList.toggle('empty', !s);
       el.classList.toggle('locked', !s && mine !== -1);
       el.classList.toggle('mine', i === mine);
@@ -582,6 +599,16 @@
     setTimeout(() => f.remove(), 2600);
   }
 
+  function betBehind(i, dir) {
+    if (!me) return showLogin();
+    const mineB = (state.behind || []).find((b) => b.seat === i && b.userId === me.user.id);
+    const amount = dir === 0 ? 0 : (mineB ? mineB.amount : 0) + minor(selectedChip);
+    socket.emit('behind', { seat: i, amount }, (r) => {
+      if (r.ok) sfx.chip();
+      else toast(r.error, 'lose');
+    });
+  }
+
   function onSpot(i) {
     if (!me) return showLogin();
     const s = state.seats[i];
@@ -612,11 +639,17 @@
     $('balanceTop').textContent = me ? fmt(me.balance, cfg.currency) : '–';
     $('walletBtn').classList.toggle('connected', !!(me && !me.user.guest));
     const seat = state && state.seats[mySeatIdx()];
-    const total = seat ? seat.bet + seat.hands.reduce((a, h) => a + h.bet, 0) : 0;
+    const myBehind = state && me ? (state.behind || []).filter((b) => b.userId === me.user.id).reduce((a, b) => a + b.amount, 0) : 0;
+    const total = (seat ? seat.bet + seat.hands.reduce((a, h) => a + h.bet, 0) : 0) + myBehind;
     $('totalBet').textContent = fmt(total, cfg.currency);
     $('roundNo').textContent = state?.roundId ? '#' + state.roundId : '–';
     const seated = !!seat;
-    $('betControls').classList.toggle('disabled', !seated || state.phase !== 'BETTING');
+    $('betControls').classList.toggle('disabled', !me || !state || state.phase !== 'BETTING');
+    if (state?.limits && cfg) {
+      const L = state.limits;
+      const unit = cfg.currency.code === 'PLAY' ? ' chips' : '';
+      $('tableLimits').textContent = `${cfg.tableName} · Min ${fmt(L.min, cfg.currency)} · Max ${fmt(L.max, cfg.currency)}${unit}`;
+    }
     $('leaveBtn').classList.toggle('hidden', !seated);
     $('walletBtn').textContent = me && !me.user.guest ? me.user.name : 'Connect Phantom';
   }

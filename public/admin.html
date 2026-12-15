@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Cashier admin</title>
   <style>
+    * { box-sizing: border-box; }
     body { margin: 0; font: 14px Inter, system-ui, sans-serif; background: #050816; color: #eef; }
     main { max-width: 1100px; margin: 0 auto; padding: 24px; }
     h1 { font-size: 20px; } h2 { font-size: 15px; margin-top: 28px; }
@@ -20,6 +21,12 @@
     input { font: inherit; background: #0b1230; border: 1px solid #2c3b7a; color: #fff; border-radius: 8px; padding: 8px 10px; }
     .st { font-weight: 700; font-size: 11px; text-transform: uppercase; } .review, .queued, .sent { color: #ffd166; } .confirmed, .credited { color: #22e39a; } .failed, .rejected, .unmatched { color: #ff4d6d; }
     a { color: #22e5ff; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 12px; }
+    .grid label { display: block; color: #8f9cc4; font-size: 12px; margin-bottom: 4px; } .grid input { width: 100%; }
+    .grid .save { align-self: end; }
+    .risk { margin-top: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+    .risk .card b { font-size: 16px; } .risk .bad b { color: #ff4d6d; } .risk .mid b { color: #ffd166; } .risk .good b { color: #22e39a; }
+    .muted { color: #8f9cc4; font-size: 12px; }
   </style>
 </head>
 <body>
@@ -28,11 +35,18 @@
   <div id="login"><input id="tok" type="password" placeholder="ADMIN_TOKEN" /> <button id="go">Open</button></div>
   <div id="app" hidden>
     <div class="cards" id="cards"></div>
+    <h2>Table limits from the bankroll</h2>
+    <div class="cards" id="brCards"></div>
+    <form id="brForm" class="grid"></form>
+    <div id="risk" class="risk"></div>
+    <p class="muted">The risk figures are an estimate from a simple model (house edge about 0.45% against basic-strategy players, seats move together because they share the dealer's hand). Use them to compare settings. Creator-fee income lowers the risk and is counted when the inflow boost is on.</p>
+    <h2>Creator-fee sweeps</h2><p class="muted" id="sweepNote"></p><table id="sw"></table>
     <h2>Withdrawals</h2><table id="wd"></table>
     <h2>Deposits</h2><table id="dep"></table>
   </div>
 </main>
-<script>
+<script type="module">
+  import { riskOfRuin } from '/risk.js';
   const $ = (id) => document.getElementById(id);
   const sol = (l) => (l / 1e9).toLocaleString(undefined, { maximumFractionDigits: 4 });
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -70,6 +84,57 @@
     try { await api(`/api/admin/withdrawals/${b.dataset.id}/${b.dataset.a}`, {}); } catch (err) { b.textContent = err.message; }
     load();
   };
+  const FIELDS = [
+    ['maxBetPct', 'Max bet, % of bankroll', 0.1], ['floorUsd', 'Max bet floor, $', 0.05], ['ceilingUsd', 'Max bet ceiling, $ (0 = none)', 1],
+    ['exposurePct', 'Round cap, % of bankroll (all bets)', 0.5], ['inflowBoostHours', 'Inflow boost, hours of fee income (0 = off)', 1], ['solUsdFallback', 'SOL price if the feed is down, $', 1],
+    ['players', 'Risk model: bets per round', 1], ['betShare', 'Risk model: average bet ÷ max bet', 0.1], ['roundsPerHour', 'Risk model: rounds per hour', 5], ['hoursPerDay', 'Risk model: hours open per day', 1],
+  ];
+  let br = null;
+  const pct = (x) => (x < 0.001 ? '<0.1%' : x > 0.999 ? '>99.9%' : (x * 100).toFixed(1) + '%');
+  const cls = (x) => (x > 0.25 ? 'bad' : x > 0.05 ? 'mid' : 'good');
+  function formValues() {
+    const o = {};
+    for (const [k] of FIELDS) o[k] = Number($('f_' + k).value);
+    return o;
+  }
+  function drawRisk() {
+    const v = formValues();
+    const inflowPct = br.limits && br.limits.effective > 0 ? (br.inflowPerHour / br.limits.effective) * 100 : 0;
+    const r = riskOfRuin({ ...v, inflowPerHourPct: inflowPct });
+    const usd = (l) => '$' + ((l / 1e9) * br.solUsd).toFixed(2);
+    const eff = br.limits ? br.limits.effective : 0;
+    const maxNow = Math.min(Math.max(v.floorUsd, ((eff / 1e9) * br.solUsd * v.maxBetPct) / 100), v.ceilingUsd || Infinity);
+    $('risk').innerHTML = [
+      ['Max bet with these settings', '$' + maxNow.toFixed(2), ''],
+      ['Staked per round (model)', r.stakePerRoundPct.toFixed(2) + '% of bankroll', r.stakePerRoundPct > r.kellyPct * 2 ? 'mid' : 'good'],
+      ['Bankroll halves within 1 hour', pct(r.half.hour), cls(r.half.hour)],
+      ['Bankroll halves within 1 day', pct(r.half.day), cls(r.half.day)],
+      ['Bankroll halves within 30 days', pct(r.half.month), cls(r.half.month)],
+      ['Loses 90% within 30 days', pct(r.ninety.month), cls(r.ninety.month)],
+    ].map(([l, val, c]) => `<div class="card ${c}"><label>${l}</label><b>${val}</b></div>`).join('') +
+      `<div class="card"><label>Lowest-risk growth</label><b>${r.kellyPct.toFixed(2)}% staked per round</b></div>`;
+  }
+  async function loadBankroll() {
+    try { br = await api('/api/admin/bankroll'); } catch { return; }
+    const L = br.limits;
+    const usd = (l) => (l == null ? '–' : (l / 1e9).toLocaleString(undefined, { maximumFractionDigits: 4 }) + ' SOL ($' + ((l / 1e9) * br.solUsd).toFixed(2) + ')');
+    $('brCards').innerHTML = [
+      ['House wallet', usd(br.houseBalance)], ['Owed to players', usd(br.owed)], ['Bankroll (house money)', usd(L && L.bankroll)],
+      ['Fee income, per hour (24 h avg)', usd(br.inflowPerHour)], ['Max bet now', usd(L && L.max)], ['Round cap now', usd(L && L.exposureCap)],
+      ['SOL price', '$' + br.solUsd + (br.priceLive ? '' : ' (fallback)')],
+    ].map(([l, v]) => `<div class="card"><label>${l}</label><b>${esc(v)}</b></div>`).join('');
+    if (!$('f_maxBetPct')) {
+      $('brForm').innerHTML = FIELDS.map(([k, l, st]) => `<div><label>${l}</label><input id="f_${k}" type="number" step="${st}" min="0"></div>`).join('') + '<button class="ok save" type="submit">Save limits</button>';
+      $('brForm').oninput = drawRisk;
+      $('brForm').onsubmit = async (e) => { e.preventDefault(); try { await api('/api/admin/bankroll', formValues()); loadBankroll(); } catch (err) { alertLike(err.message); } };
+      for (const [k] of FIELDS) $('f_' + k).value = br.settings[k];
+    }
+    drawRisk();
+    $('sweepNote').textContent = br.sweeper ? `Creator wallet ${br.sweeper} is swept into the house wallet automatically.` : 'Set CREATOR_SECRET_KEY in .env to sweep creator fees into the house wallet.';
+    $('sw').innerHTML = '<tr><th>When</th><th>Amount</th><th>Status</th><th>Tx</th></tr>' + br.sweeps.map((x) => `<tr><td>${new Date(x.created_at).toLocaleString()}</td><td>${sol(x.lamports)}</td><td class="st ${x.status === 'sent' ? 'queued' : x.status}">${x.status}</td><td>${tx(x.signature)}</td></tr>`).join('');
+  }
+  const _load = load;
+  load = async () => { await _load(); if (!$('app').hidden) loadBankroll(); };
   if (token) load();
   setInterval(() => !$('app').hidden && load(), 15000);
 </script>

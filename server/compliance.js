@@ -3,7 +3,7 @@
 // player-set limits, cool-off and self-exclusion work out of the box.
 const DAY = 86_400_000;
 const WINDOWS = { day: DAY, week: 7 * DAY, month: 30 * DAY };
-const GAME_REASONS = ['bet', 'bet-cancel', 'double', 'split', 'payout', 'void-refund'];
+const GAME_REASONS = ['bet', 'bet-cancel', 'behind', 'behind-cancel', 'double', 'split', 'payout', 'void-refund'];
 const LIMIT_KEYS = ['deposit_day', 'deposit_week', 'deposit_month', 'loss_day', 'loss_week', 'loss_month'];
 
 export class Compliance {

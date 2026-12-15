@@ -47,6 +47,7 @@ export class Payments {
       throw new Error('SOLANA_NETWORK=mainnet-beta needs ALLOW_MAINNET=true as well.');
     }
     this._lock = Promise.resolve();
+    this.ignoreSources = new Set(); // e.g. the creator wallet: its sweeps are house income, not a player deposit
   }
 
   get enabled() {
@@ -102,6 +103,7 @@ export class Payments {
     for (const ix of ixs) {
       const p = ix.parsed;
       if (ix.program !== 'system' || !p || p.type !== 'transfer' || p.info.destination !== this.house.publicKey) continue;
+      if (this.ignoreSources.has(p.info.source)) continue;
       bySource.set(p.info.source, (bySource.get(p.info.source) || 0) + Number(p.info.lamports));
     }
     if (bySource.size === 0) return { status: 'ignored' }; // e.g. the house's own payout

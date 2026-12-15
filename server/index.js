@@ -13,10 +13,12 @@ import { passesGate } from './solana.js';
 import { CURRENCIES } from './currencies.js';
 import { Compliance } from './compliance.js';
 import { Payments } from './payments.js';
+import { Bankroll } from './bankroll.js';
+import { Sweeper } from './sweep.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function createServer(cfg = config, { rpc } = {}) {
+export function createServer(cfg = config, { rpc, fetchPrice } = {}) {
   const db = openDb(cfg.dbPath);
   const ledger = new Ledger(db);
   const auth = new Auth(db, ledger);
@@ -24,6 +26,10 @@ export function createServer(cfg = config, { rpc } = {}) {
   const real = !!CURRENCIES[cfg.currency]?.real;
   const compliance = new Compliance({ db, config: cfg, currency: cfg.currency });
   const payments = new Payments({ db, ledger, compliance, config: cfg, rpc, onBalance: (uid) => pushBalance(uid) });
+  const bankroll = new Bankroll({ db, config: cfg, payments, fetchPrice });
+  const sweeper = new Sweeper({ db, config: cfg, payments });
+  if (sweeper.creator) payments.ignoreSources.add(sweeper.creator.publicKey);
+  const dynamic = real && payments.enabled && cfg.dynamicLimits;
   const countryByUser = new Map(); // last seen country per user (only used when geo-blocking is on)
 
   const app = express();
@@ -45,6 +51,7 @@ export function createServer(cfg = config, { rpc } = {}) {
       for (const s of socketsByUser.get(userId) || []) s.emit('event', ev);
     },
     guard: real ? (userId, extra) => compliance.checkStake(userId, extra, countryByUser.get(userId)) : null,
+    limitsProvider: dynamic ? () => bankroll.limits() : null,
   });
   function pushBalance(userId) {
     const balance = ledger.balance(userId, cfg.currency);
@@ -85,6 +92,7 @@ export function createServer(cfg = config, { rpc } = {}) {
       decisionSeconds: cfg.decisionSeconds,
       bettingSeconds: cfg.bettingSeconds,
       real,
+      dynamicLimits: dynamic,
       payments: real ? { ...payments.info(), enabled: payments.enabled, minAge: cfg.minAge, limitIncreaseDelayHours: cfg.limitIncreaseDelayHours } : null,
     };
   }
@@ -182,6 +190,18 @@ export function createServer(cfg = config, { rpc } = {}) {
     compliance.audit(Number(b.userId), 'kyc-level', { level: Number(b.level) || 0 });
   }));
 
+  app.get('/api/admin/bankroll', api((req) => (admin(req), { ...bankroll.status(), sweeps: sweeper.list(), sweeper: sweeper.enabled ? sweeper.creator.publicKey : null })));
+  app.post('/api/admin/bankroll', api((req, b) => (admin(req), bankroll.saveSettings(b))));
+
+  if (dynamic) {
+    bankroll.refresh();
+    const t = setInterval(() => bankroll.refresh(), 20_000);
+    t.unref();
+  }
+  if (real && sweeper.enabled && !rpc) {
+    const t = setInterval(() => sweeper.run().catch((e) => console.warn('sweep:', e.message)), cfg.sweepMinutes * 60_000);
+    t.unref();
+  }
   if (real && payments.enabled && !rpc) {
     const scan = setInterval(() => payments.scan().catch((e) => console.warn('deposit scan:', e.message)), cfg.depositScanSeconds * 1000);
     const pay = setInterval(() => payments.processWithdrawals().catch((e) => console.warn('withdrawals:', e.message)), 20_000);
@@ -267,6 +287,14 @@ export function createServer(cfg = config, { rpc } = {}) {
 
     socket.on('leave', (_p, ack) => reply(ack, () => (need(), table.leave(user.id), {})));
     socket.on('bet', ({ amount } = {}, ack) => reply(ack, () => (need(), table.setBet(user.id, Number(amount)), me())));
+    socket.on('behind', ({ seat, amount } = {}, ack) =>
+      reply(ack, () => {
+        need();
+        if (real && user.is_guest) throw new Error('Connect your Phantom wallet to play with SOL.');
+        table.betBehind(user, Number(seat), Number(amount));
+        return me();
+      })
+    );
     socket.on('action', ({ act } = {}, ack) => reply(ack, () => (need(), table.action(user.id, String(act)), {})));
 
     socket.on('chat', ({ text } = {}, ack) =>
@@ -337,7 +365,7 @@ export function createServer(cfg = config, { rpc } = {}) {
     );
   });
 
-  return { app, server, io, table, db, ledger, payments, compliance };
+  return { app, server, io, table, db, ledger, payments, compliance, bankroll, sweeper };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
